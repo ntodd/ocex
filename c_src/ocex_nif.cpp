@@ -17,10 +17,14 @@
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <gp_GTrsf.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepCheck_Shell.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_VinertGK.hxx>
 #include <BRepLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepOffsetAPI_DraftAngle.hxx>
@@ -65,6 +69,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_MapOfOrientedShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
@@ -247,8 +252,7 @@ GProp_GProps properties(const TopoDS_Shape &value, const std::string &kind) {
   else if (kind == "area")
     BRepGProp::SurfaceProperties(value, props, 1.0e-9, true);
   else
-    BRepGProp::VolumePropertiesGK(value, props, 1.0e-9, true, true,
-                                 kind == "center_of_mass", false, true);
+    BRepGProp::VolumePropertiesGK(value, props, 1.0e-9, true, true, false, false, true);
   return props;
 }
 Term edge_info(ErlNifEnv *env, const TopoDS_Edge &edge) {
@@ -373,6 +377,54 @@ std::vector<TopoDS_Shape> subshapes(const TopoDS_Shape &value, TopAbs_ShapeEnum 
   for (int i = 1; i <= found.Extent(); ++i)
     result.push_back(found(i));
   return result;
+}
+
+// Signed face contributions can cancel partway through a closed shell.
+// GProp_GProps::Add resets the centroid at zero running mass, losing the
+// first moment of that prefix. Keep moments unnormalized until the end.
+gp_Pnt volume_centroid(const TopoDS_Shape &body) {
+  long double mass = 0, mx = 0, my = 0, mz = 0;
+  for (const auto &item : subshapes(body, TopAbs_SHELL)) {
+    const auto &shell = TopoDS::Shell(item);
+    if (BRepCheck_Shell(shell).Closed(false) != BRepCheck_NoError)
+      continue;
+
+    // Use a nearby integration origin, even for translated solids.
+    auto vertices = subshapes(shell, TopAbs_VERTEX);
+    gp_XYZ origin(0, 0, 0);
+    for (const auto &v : vertices)
+      origin += BRep_Tool::Pnt(TopoDS::Vertex(v)).XYZ();
+    if (!vertices.empty())
+      origin /= static_cast<double>(vertices.size());
+
+    TopTools_MapOfOrientedShape seen;
+    BRepGProp_VinertGK contribution;
+    contribution.SetLocation(gp_Pnt(origin));
+    for (TopExp_Explorer it(shell, TopAbs_FACE); it.More(); it.Next()) {
+      const auto &face = TopoDS::Face(it.Current());
+      if ((face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) ||
+          !seen.Add(face))
+        continue;
+      TopLoc_Location location;
+      require(!BRep_Tool::Surface(face, location).IsNull(), "operation_failed");
+      BRepGProp_Face surface(face, true);
+      BRepGProp_Domain trim(face);
+      double error = face.NbChildren() == 0
+                         ? contribution.Perform(surface, 1.0e-9, true)
+                         : contribution.Perform(surface, trim, 1.0e-9, true);
+      require(error >= 0, "operation_failed");
+      long double weight = contribution.Mass();
+      if (weight == 0)
+        continue;
+      const gp_Pnt center = contribution.CentreOfMass();
+      mass += weight;
+      mx += weight * center.X();
+      my += weight * center.Y();
+      mz += weight * center.Z();
+    }
+  }
+  require(mass != 0, "empty_shape");
+  return gp_Pnt(mx / mass, my / mass, mz / mass);
 }
 
 void drawing_source(const TopoDS_Shape &value) {
@@ -1375,11 +1427,9 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     auto &body = shape(env, a[0]);
     if (op == "volume" && body.has_volume)
       return number(env, body.volume);
+    if (op == "center_of_mass")
+      return point(env, volume_centroid(body.value));
     auto props = properties(body.value, op);
-    if (op == "center_of_mass") {
-      require(std::abs(props.Mass()) > 0, "empty_shape");
-      return point(env, props.CentreOfMass());
-    }
     auto result = number(env, props.Mass());
     if (op == "volume") {
       body.volume = props.Mass();

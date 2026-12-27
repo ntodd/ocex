@@ -7,6 +7,63 @@ defmodule OCEx.GeometryTest do
     assert version =~ ~r/^7\./
   end
 
+  test "volume centroid of an asymmetric patch is independent of the supporting face" do
+    # An 11 × 11 patch with 8 × 4 and 3 × 5 corner cutouts.
+    # Remaining area = 74, first moments = 965 along X and 340 along Y.
+    body = ok(OCEx.box(20, 20, 2))
+
+    bottom =
+      Enum.find(ok(OCEx.faces(body)), fn face ->
+        elem(ok(OCEx.face_info(face)).normal, 2) < -0.9
+      end)
+
+    patch = placed_face(9, 0, 11, 11)
+    top_right = placed_face(12, 7, 10, 11)
+    lower_right = placed_face(17, -9, 7, 14)
+
+    for support <- [bottom, placed_face(0, 0, 20, 20)] do
+      solid =
+        support
+        |> OCEx.cut(lower_right)
+        |> ok()
+        |> OCEx.cut(top_right)
+        |> ok()
+        |> OCEx.common(patch)
+        |> ok()
+        |> OCEx.extrude({0, 0, 0.6})
+        |> ok()
+
+      assert_valid(solid)
+      assert_in_delta volume(solid), 44.4, 1.0e-7
+      close_point(ok(OCEx.center_of_mass(solid)), {965 / 74, 340 / 74, 0.3})
+    end
+  end
+
+  test "a curved inner shell subtracts mass and its moment under translation" do
+    box = ok(OCEx.box(10, 10, 10))
+    cavity = ok(OCEx.sphere(2)) |> OCEx.translate({3, 5, 5}) |> ok()
+    hollow = ok(OCEx.cut(box, cavity))
+    removed = 32 * :math.pi() / 3
+    x = (5000 - 3 * removed) / (1000 - removed)
+    close_point(ok(OCEx.center_of_mass(hollow)), {x, 5, 5})
+
+    shifted = ok(OCEx.translate(hollow, {-50, 15, 9}))
+    close_point(ok(OCEx.center_of_mass(shifted)), {x - 50, 20, 14})
+  end
+
+  test "centroids weight closed solids by volume and ignore open faces" do
+    left = ok(OCEx.box(2, 2, 2))
+    right = ok(OCEx.box(4, 2, 2)) |> OCEx.translate({10, 0, 0}) |> ok()
+    face = placed_face(80, 80, 10, 10)
+    shape = ok(OCEx.compound([left, right, face]))
+    close_point(ok(OCEx.center_of_mass(shape)), {25 / 3, 1, 1})
+    assert {:error, :empty_shape} = OCEx.center_of_mass(face)
+  end
+
+  defp placed_face(x, y, w, h) do
+    rectangle(w, h) |> OCEx.face() |> ok() |> OCEx.translate({x, y, 0}) |> ok()
+  end
+
   test "box dimensions, volume, area and centroid" do
     body = ok(OCEx.box(10, 20, 30))
     assert_valid(body)
