@@ -6,8 +6,13 @@ defmodule OCEx.CentroidPropertyTest do
   @runs String.to_integer(System.get_env("OCEX_PROPERTY_RUNS", "40"))
   if @runs < 1, do: raise("OCEX_PROPERTY_RUNS must be positive")
 
-  # Keep intervals integral so even complete subtraction gives exactly zero.
-  defp axis do
+  # Choose the relation once for all three axes so inner shells and complete
+  # subtraction each occur in about one fifth of cases.
+  defp relation do
+    frequency([{3, constant(:general)}, {1, constant(:enclosed)}, {1, constant(:covering)}])
+  end
+
+  defp axis(:general) do
     gen all(
           a <- integer(1..40),
           b <- integer(1..40),
@@ -17,19 +22,38 @@ defmodule OCEx.CentroidPropertyTest do
               {1, member_of([-b, 0, a - b, a, a + 1])}
             ])
         ) do
-      lo = max(0, start)
-      hi = min(a, start + b)
-      {a, b, start, max(0, hi - lo), (lo + hi) / 2}
+      overlap(a, b, start)
     end
+  end
+
+  defp axis(relation) do
+    gen all(inner <- integer(1..24), low <- integer(1..8), high <- integer(1..8)) do
+      outer = low + inner + high
+
+      case relation do
+        :enclosed -> overlap(outer, inner, low)
+        :covering -> overlap(inner, outer, -low)
+      end
+    end
+  end
+
+  # Keep lengths integral so even complete subtraction gives exactly zero.
+  defp overlap(a, b, start) do
+    lo = max(0, start)
+    hi = min(a, start + b)
+    {a, b, start, max(0, hi - lo), (lo + hi) / 2}
   end
 
   property "box Booleans preserve signed moments through scaling, reflection and translation" do
     check all(
-            {a, u, x, dx, cx} <- axis(),
-            {b, v, y, dy, cy} <- axis(),
-            {c, w, z, dz, cz} <- axis(),
+            mode <- relation(),
+            {a, u, x, dx, cx} <- axis(mode),
+            {b, v, y, dy, cy} <- axis(mode),
+            {c, w, z, dz, cz} <- axis(mode),
             scale <- member_of([0.1, 0.5, 1, 2]),
-            shift <- integer(-200..200),
+            tx <- integer(-200..200),
+            ty <- integer(-200..200),
+            tz <- integer(-200..200),
             max_runs: @runs
           ) do
       left = ok(OCEx.box(a, b, c))
@@ -61,11 +85,13 @@ defmodule OCEx.CentroidPropertyTest do
 
           scaled = ok(OCEx.scale(shape, scale))
           mirrored = ok(OCEx.mirror(scaled, {0, 0, 0}, {0, 1, 0}))
-          placed = ok(OCEx.translate(mirrored, {shift, -shift, 0}))
+          placed = ok(OCEx.translate(mirrored, {tx, ty, tz}))
+          assert_valid(placed)
+          assert_in_delta volume(placed), mass * scale ** 3, 1.0e-6
 
           close_point(
             ok(OCEx.center_of_mass(placed)),
-            {i * scale + shift, -j * scale - shift, k * scale}
+            {i * scale + tx, -j * scale + ty, k * scale + tz}
           )
         end
       end
