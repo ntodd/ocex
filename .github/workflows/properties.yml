@@ -6,6 +6,10 @@ on:
   pull_request:
     paths: ['.github/workflows/properties.yml']
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -27,7 +31,7 @@ jobs:
       - name: Native prerequisites
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake curl ca-certificates patch pkg-config libfreetype-dev libharfbuzz-dev
       - run: mix deps.get --only test
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: occt
         with:
           path: .occt
@@ -35,10 +39,18 @@ jobs:
       - name: Build pinned OCCT
         if: steps.occt.outputs.cache-hit != 'true'
         run: sh scripts/install-occt.sh "$GITHUB_WORKSPACE/.occt"
+      - name: Cache verified OCCT installation
+        if: steps.occt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .occt
+          key: ${{ steps.occt.outputs.cache-primary-key }}
       - name: Exercise all property suites with three replayable seeds
         run: |
+          status=0
           for offset in 0 1 2; do
             seed=$((3 * GITHUB_RUN_NUMBER + offset))
             echo "OCEX_PROPERTY_RUNS=$OCEX_PROPERTY_RUNS mix test test/*_property_test.exs --seed $seed --timeout 300000"
-            mix test test/*_property_test.exs --seed "$seed" --timeout 300000
+            mix test test/*_property_test.exs --seed "$seed" --timeout 300000 || status=1
           done
+          exit "$status"
