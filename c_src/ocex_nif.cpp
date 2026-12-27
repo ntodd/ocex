@@ -381,9 +381,50 @@ std::vector<TopoDS_Shape> subshapes(const TopoDS_Shape &value, TopAbs_ShapeEnum 
 
 // Signed face contributions can cancel partway through a closed shell.
 // GProp_GProps::Add resets the centroid at zero running mass, losing the
-// first moment of that prefix. Keep moments unnormalized until the end.
-gp_Pnt volume_centroid(const TopoDS_Shape &body) {
+// first moment of that prefix. Sum signed moments across faces instead.
+struct VolumeMoments {
   long double mass = 0, mx = 0, my = 0, mz = 0;
+};
+
+bool add_shell_moments(const TopoDS_Shell &shell, const gp_XYZ &origin, VolumeMoments &total) {
+  VolumeMoments sum = total;
+  TopTools_MapOfOrientedShape seen;
+  BRepGProp_VinertGK contribution;
+  contribution.SetLocation(gp_Pnt(origin));
+  for (TopExp_Explorer it(shell, TopAbs_FACE); it.More(); it.Next()) {
+    const auto &face = TopoDS::Face(it.Current());
+    if ((face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) ||
+        !seen.Add(face))
+      continue;
+    TopLoc_Location location;
+    require(!BRep_Tool::Surface(face, location).IsNull(), "operation_failed");
+    BRepGProp_Face surface(face, true);
+    BRepGProp_Domain trim(face);
+    double error = face.NbChildren() == 0
+                       ? contribution.Perform(surface, 1.0e-9, true)
+                       : contribution.Perform(surface, trim, 1.0e-9, true);
+    require(error >= 0, "operation_failed");
+    long double weight = contribution.Mass();
+    if (weight == 0) {
+      // A plane through the origin contributes nothing. A curved face
+      // can cancel its own mass while retaining a nonzero moment, which
+      // OCCT cannot express as a centroid. Retry the entire shell.
+      if (BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane)
+        return false;
+      continue;
+    }
+    const gp_Pnt center = contribution.CentreOfMass();
+    sum.mass += weight;
+    sum.mx += weight * center.X();
+    sum.my += weight * center.Y();
+    sum.mz += weight * center.Z();
+  }
+  total = sum;
+  return true;
+}
+
+gp_Pnt volume_centroid(const TopoDS_Shape &body) {
+  VolumeMoments total;
   for (const auto &item : subshapes(body, TopAbs_SHELL)) {
     const auto &shell = TopoDS::Shell(item);
     if (BRepCheck_Shell(shell).Closed(false) != BRepCheck_NoError)
@@ -397,34 +438,21 @@ gp_Pnt volume_centroid(const TopoDS_Shape &body) {
     if (!vertices.empty())
       origin /= static_cast<double>(vertices.size());
 
-    TopTools_MapOfOrientedShape seen;
-    BRepGProp_VinertGK contribution;
-    contribution.SetLocation(gp_Pnt(origin));
-    for (TopExp_Explorer it(shell, TopAbs_FACE); it.More(); it.Next()) {
-      const auto &face = TopoDS::Face(it.Current());
-      if ((face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) ||
-          !seen.Add(face))
-        continue;
-      TopLoc_Location location;
-      require(!BRep_Tool::Surface(face, location).IsNull(), "operation_failed");
-      BRepGProp_Face surface(face, true);
-      BRepGProp_Domain trim(face);
-      double error = face.NbChildren() == 0
-                         ? contribution.Perform(surface, 1.0e-9, true)
-                         : contribution.Perform(surface, trim, 1.0e-9, true);
-      require(error >= 0, "operation_failed");
-      long double weight = contribution.Mass();
-      if (weight == 0)
-        continue;
-      const gp_Pnt center = contribution.CentreOfMass();
-      mass += weight;
-      mx += weight * center.X();
-      my += weight * center.Y();
-      mz += weight * center.Z();
-    }
+    if (add_shell_moments(shell, origin, total))
+      continue;
+
+    // Try three independent, oblique offsets within one shell diagonal.
+    // All faces in an attempt must use the same integration origin.
+    Bnd_Box box;
+    BRepBndLib::Add(shell, box, false);
+    double step = std::sqrt(box.SquareExtent()) / 8;
+    require(add_shell_moments(shell, origin + gp_XYZ(1, 2, 3) * step, total) ||
+                add_shell_moments(shell, origin + gp_XYZ(3, 1, 2) * step, total) ||
+                add_shell_moments(shell, origin + gp_XYZ(2, 3, 1) * step, total),
+            "operation_failed");
   }
-  require(mass != 0, "empty_shape");
-  return gp_Pnt(mx / mass, my / mass, mz / mass);
+  require(total.mass != 0, "empty_shape");
+  return gp_Pnt(total.mx / total.mass, total.my / total.mass, total.mz / total.mass);
 }
 
 void drawing_source(const TopoDS_Shape &value) {

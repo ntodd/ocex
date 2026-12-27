@@ -39,6 +39,27 @@ defmodule OCEx.GeometryTest do
     end
   end
 
+  test "a cubic wall with zero signed volume can still contribute a first moment" do
+    # The six vertices average to the origin. In unscaled coordinates
+    # the top edge on [-1, 1] is y = x³. Integrating the height above
+    # y = -2 gives area 16 and first moments -14/15 and -179/21.
+    for s <- [1, 10] do
+      curve = ok(OCEx.bezier([{-s, -s, 0}, {-s / 3, s, 0}, {s / 3, -s, 0}, {s, s, 0}]))
+      path = [{1, 1}, {3, 1}, {3, -2}, {-3, -2}, {-3, 3}, {-1, -1}]
+
+      segments =
+        for [{x, y}, {u, v}] <- Enum.chunk_every(path, 2, 1, :discard) do
+          ok(OCEx.edge({s * x, s * y, 0}, {s * u, s * v, 0}))
+        end
+
+      profile = ok(OCEx.face(ok(OCEx.wire([curve | segments]))))
+      body = ok(OCEx.extrude(profile, {0, 0, 2}))
+      assert_valid(body)
+      assert_in_delta volume(body), 32 * s * s, 1.0e-6
+      close_point(ok(OCEx.center_of_mass(body)), {-7 * s / 120, -179 * s / 336, 1})
+    end
+  end
+
   test "a curved inner shell subtracts mass and its moment under translation" do
     box = ok(OCEx.box(10, 10, 10))
     cavity = ok(OCEx.sphere(2)) |> OCEx.translate({3, 5, 5}) |> ok()
