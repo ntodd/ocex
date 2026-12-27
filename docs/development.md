@@ -25,6 +25,26 @@ For a Linux build environment, run `docker build -f scripts/release.Dockerfile -
 The CI matrix targets macOS/Linux with Elixir 1.18/OTP 27 and Elixir 1.20/OTP 29.
 Hosted CI must pass before release; local checks do not substitute for that matrix.
 
+## Reproducing generated geometry tests
+
+`mix test` includes three StreamData properties with 40 cases each. They
+compare translated boxes with analytic intersection volumes, split boxes
+through the center and reassemble them, and check a hollow extrusion before
+and after a BREP round trip. The generators include touching faces, thin
+rings and both extrusion directions. StreamData is a test-only dependency.
+
+Run a larger sample locally with a positive case count per property.
+
+```sh
+OCEX_PROPERTY_RUNS=400 mix test test/geometry_property_test.exs --seed 1408 --timeout 180000
+```
+
+For a failure, keep the printed ExUnit seed, case count and dependency lock.
+Rerun with the same inputs. StreamData shrinks the failing example. Keep
+that small example as a regression test alongside the property when fixing
+a defect. A process crash can stop shrinking, so record the seed up front
+for long runs.
+
 ## Binding test references
 
 The original coverage review used [OCP's binding tests](https://github.com/CadQuery/OCP/blob/b0495a71d10168b96cef8043ac39020a3fa45372/tests/test_ocp.py).
