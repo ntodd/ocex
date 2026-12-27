@@ -118,7 +118,10 @@ defmodule OCEx.MixProject do
       name: "OCEx",
       source_url: "https://github.com/ntodd/ocex",
       homepage_url: "https://hexdocs.pm/ocex",
-      deps: [{:ex_doc, "~> 0.40", only: :dev, runtime: false}],
+      deps: [
+        {:stream_data, "~> 1.4", only: :test},
+        {:ex_doc, "~> 0.40", only: :dev, runtime: false}
+      ],
       docs: [
         main: "readme",
         source_ref: "v0.4.0",
