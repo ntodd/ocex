@@ -11,3 +11,5 @@ output/
 
 .occt/
 .ci/
+
+/priv/ocex_raytrace

@@ -105,3 +105,13 @@ font = File.read!(Path.join(:code.priv_dir(:ocex), "fonts/Graduate-Regular.ttf")
 true = abs(area - volume) < 1.0e-5
 {:error, :missing_glyph} = OCEx.text("\u{10FFFF}", font, 8)
 IO.puts("Verified archive-installed FreeType/HarfBuzz text geometry and packaged font")
+
+camera = %{width: 64, height: 64, span: 4, view: {0,0,1}, right: {1,0,0}, up: {0,1,0}, center: {1,1.5,2}}
+{:ok, mesh} = OCEx.mesh(box,0.03,0.3)
+layers = [Map.put(mesh,:color,{224,34,30})]
+{:ok, pixels} = OCEx.Raytrace.render(camera,layers,threads: 1)
+{:ok, ^pixels} = OCEx.Raytrace.render(camera,layers,threads: 2)
+12288 = byte_size(pixels)
+<<red,green,blue>> = binary_part(pixels,(32*64+32)*3,3)
+true = red>green+80 and red>blue+80
+IO.puts("Verified archive-installed ray tracer and deterministic RGB transport")

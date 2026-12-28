@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `OCEx.Raytrace.render/3` for bounded, deterministic orthographic
+  RGB previews from indexed meshes in a supervised C++17 process.
+
 - Preserve signed first moments when measuring the volume centroid of a
   trimmed solid. Partial cancellation could make the answer depend on face
   order or scale even when the volume was correct. Missing surfaces and

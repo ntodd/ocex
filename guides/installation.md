@@ -96,6 +96,9 @@ prefix or include directory. CMake enforces the exact toolkit version.
 
 ## Deployment and troubleshooting
 
+Keep the generated `priv/ocex_raytrace` executable alongside the NIF with its
+execute permissions intact for `OCEx.Raytrace`. It only runs on demand.
+
 The generated NIF lives in the application's build `priv` directory and dynamically
 links OCCT, FreeType and HarfBuzz. Deploy these shared libraries as well as the Elixir application;
 keep the library installation accessible at runtime. A Mix release does not
