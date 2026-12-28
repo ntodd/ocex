@@ -15,11 +15,11 @@ permissions:
 
 jobs:
   properties:
-    # Keep the x64 OCCT cache and send any fork PR to GitHub-hosted runners.
+    # Crew can use either Linux architecture. The OCCT cache includes runner.arch.
     runs-on: >-
       ${{ (github.event_name != 'pull_request' ||
           github.event.pull_request.head.repo.full_name == github.repository)
-          && 'crew-l-x64' || 'ubuntu-24.04' }}
+          && 'crew-8x8' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
       OpenCASCADE_DIR: ${{ github.workspace }}/.occt/lib/cmake/opencascade
