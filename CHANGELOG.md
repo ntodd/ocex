@@ -1,14 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
-- Add `OCEx.Raytrace.render/3` for bounded, deterministic orthographic
-  RGB previews from indexed meshes in a supervised C++17 process.
+### Studio rendering
 
-- Preserve signed first moments when measuring the volume centroid of a
-  trimmed solid. Partial cancellation could make the answer depend on face
-  order or scale even when the volume was correct. Missing surfaces and
-  failed centroid integration now return `{:error, :operation_failed}`.
+- Render colored, indexed triangle meshes with `OCEx.Raytrace.render/3`.
+  The orthographic camera produces sRGB pixels with soft shadows, ambient
+  occlusion and highlights. Choose `:draft` or `:final` for the sampling quality.
+- Measure scene packing, native rendering, transfer size and peak helper
+  memory with `OCEx.Raytrace.profile/3`.
+- Run up to two renders per VM in supervised processes. Timeouts and caller
+  exit stop the helper. Invalid scenes, exhausted capacity and worker failures
+  return tagged errors.
+
+### Geometry fixes
+
+- Correct the volume centroid of trimmed solids with cancelling signed
+  moments. Face order and scale could previously change the reported center
+  even when the volume was correct. Missing surfaces and failed integration
+  now return `{:error, :operation_failed}`.
+
+### Deployment
+
+CMake builds the CPU renderer alongside the NIF on Linux and macOS.
+Keep `priv/ocex_raytrace` executable in deployments that render images.
+The geometry toolkit requirement remains OCCT 7.9.3.
+
+## 0.4.0
+
 - Add XY planar filling with nonzero/even-odd rules, including intersecting
   contours, holes and multiple regions while retaining native curves.
 - Add stroke expansion with butt/round/square caps and miter/round/bevel joins,

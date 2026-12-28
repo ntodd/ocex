@@ -110,7 +110,7 @@ defmodule OCEx.MixProject do
   def project do
     [
       app: :ocex,
-      version: "0.4.0",
+      version: "0.5.0",
       elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       compilers: [:ocex] ++ Mix.compilers(),
@@ -124,8 +124,8 @@ defmodule OCEx.MixProject do
       ],
       docs: [
         main: "readme",
-        source_ref: "v0.4.0",
-        source_url_pattern: "https://github.com/ntodd/ocex/blob/v0.4.0/%{path}#L%{line}",
+        source_ref: "v0.5.0",
+        source_url_pattern: "https://github.com/ntodd/ocex/blob/v0.5.0/%{path}#L%{line}",
         extras: [
           "README.md",
           "guides/installation.md",
@@ -141,6 +141,7 @@ defmodule OCEx.MixProject do
         licenses: ["MIT", "OFL-1.1"],
         links: %{
           "GitHub" => "https://github.com/ntodd/ocex",
+          "Changelog" => "https://hexdocs.pm/ocex/0.5.0/changelog.html",
           "Open Cascade" => "https://dev.opencascade.org/"
         },
         files:

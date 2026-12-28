@@ -55,7 +55,7 @@ a Mix project:
 
 ```sh
 mix local.hex --force
-mix hex.package fetch ocex 0.3.0 --unpack --output ocex-toolkit
+mix hex.package fetch ocex 0.5.0 --unpack --output ocex-toolkit
 sh ocex-toolkit/scripts/install-occt.sh
 ```
 
@@ -68,13 +68,13 @@ from the OCEx checkout.
 In a Mix project:
 
 ```elixir
-{:ocex, "~> 0.3.0"}
+{:ocex, "~> 0.5.0"}
 ```
 
 Or in a standalone script, once the toolkit is installed:
 
 ```elixir
-Mix.install([{:ocex, "~> 0.3.0"}])
+Mix.install([{:ocex, "~> 0.5.0"}])
 {:ok, box} = OCEx.box(10, 20, 30)
 {:ok, volume} = OCEx.volume(box)
 true = abs(volume - 6000.0) < 1.0e-6

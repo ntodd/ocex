@@ -1,10 +1,9 @@
 # Releasing OCEx
 
 For both packages, follow the [coordinated release checklist](https://github.com/ntodd/smith/blob/main/docs/releasing.md).
-OCEx 0.4.0 is already published; do not move its tag. The commands below are a
-template for future releases: substitute the new version.
+Use the version being released throughout the checklist. Leave published tags in place.
 
-This repository publishes `ocex` version `0.4.0` from tag `v0.4.0`.
+This repository publishes `ocex` version `0.5.0` from tag `v0.5.0`.
 Publish OCEx before Smith. OCEx has no runtime Hex dependencies.
 
 ## Prepare the source
@@ -18,8 +17,8 @@ Publish OCEx before Smith. OCEx has no runtime Hex dependencies.
 4. Create the annotated tag at that verified commit, unless it already exists:
 
 ```sh
-git tag -a v0.4.0 -m "OCEx 0.4.0"
-git push origin v0.4.0
+git tag -a v0.5.0 -m "OCEx 0.5.0"
+git push origin v0.5.0
 ```
 
 The version in `mix.exs`, ExDoc source links, and changelog must agree. The archive smoke script reads the version from
@@ -49,21 +48,21 @@ release_check=$(mktemp -d)
 cp scripts/package-smoke.exs "$release_check/model.exs"
 (
   cd "$release_check"
-  env -u OCEX_PATH OCEX_VERSION=0.4.0 HEX_HOME="$release_check/hex" \
+  env -u OCEX_PATH OCEX_VERSION=0.5.0 HEX_HOME="$release_check/hex" \
     MIX_INSTALL_DIR="$release_check/install" elixir model.exs
 )
 ```
 
-Check [OCEx 0.4.0 HexDocs](https://hexdocs.pm/ocex/0.4.0/), including guide and source
-links. Once the public installation passes, Smith can resolve OCEx 0.4.0 from Hex.
+Check [OCEx 0.5.0 HexDocs](https://hexdocs.pm/ocex/0.5.0/), including guide and source
+links. Once the public installation passes, Smith can resolve OCEx 0.5.0 from Hex.
 
 ## Native support
 
 This release uses OCCT 7.9.3 with the documented allocator correction and kernel
 exception checks enabled. OCCT shared libraries must remain available at runtime.
 See [installation](../guides/installation.md) for CMake, compiler, and OTP header
-requirements. Precompiled NIFs, Windows, hot upgrades, and hard cancellation are
-outside this release.
+requirements. The ray tracer runs in a separate cancellable process. Kernel operations in
+the NIF remain synchronous. Build on the target platform with a supported compiler.
 
 ## Update published documentation
 
