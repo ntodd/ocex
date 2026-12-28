@@ -32,11 +32,14 @@ defmodule OCEx.Raytrace do
   orthonormal frame. Right crossed with up points toward the viewer
   (`:view`). Layers have sRGB colors and zero-based vertex indices.
   The helper shades in linear light. Degenerate facets are skipped,
-  and every layer must contain a nondegenerate triangle.
+  and every layer must contain a nondegenerate triangle. Avoid overlapping
+  coplanar surfaces of different colors since their depth order is ambiguous.
 
   Options are `:quality` (`:draft` or `:final`), `:threads` (1–8, defaults
   to at most eight online schedulers) and `:timeout` (1–120000 ms, default
-  60000 for the native job). Draft uses one primary and six light samples,
+  60000 for the native job). Validation and packing happen before
+  admission to the two-worker pool and are outside the timeout.
+  Draft uses one primary and six light samples,
   final uses four primary samples with sixteen light samples each.
   Dimensions are 1–2048, with at most 2097152 draft or 1048576 final
   pixels. Limits per job are 64 layers, 500000 vertices and 500000
@@ -52,7 +55,15 @@ defmodule OCEx.Raytrace do
     with {:ok, rgb, _} <- profile(camera, layers, opts), do: {:ok, rgb}
   end
 
-  @doc false
+  @doc """
+  Like `render/3`, with timing and size information for benchmarks.
+
+  Returns `{:ok, pixels, metrics}` on success. Times are in microseconds.
+  `:wall_us` includes the worker round trip, including `:build_us` (native scene
+  decode and construction) and `:trace_us`, and excludes `:pack_us`. The helper
+  reports its own peak resident size in `:peak_bytes` (zero if unavailable).
+  """
+  @spec profile(camera(), [layer()], keyword()) :: {:ok, binary(), map()} | {:error, atom()}
   def profile(camera, layers, opts) do
     with {:ok, quality, threads, timeout} <- options(opts),
          {pack_us, {:ok, body}} <-

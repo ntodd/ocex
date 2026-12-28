@@ -42,6 +42,38 @@ defmodule OCEx.RaytraceTest do
     end
   end
 
+  test "an offset marker projects above and right in a tilted camera" do
+    camera = %{@camera | up: {0, 0.8, 0.6}, view: {0, -0.6, 0.8}}
+
+    marker = %{
+      @layer
+      | vertices: for({x, y, _} <- @layer.vertices, do: {1 + x / 4, 1 + y / 4, 0})
+    }
+
+    assert {:ok, rgb} = Raytrace.render(camera, [marker])
+    assert {r, g, _} = pixel(rgb, 72, 21)
+    assert r > g + 60
+    for {x, y} <- [{24, 21}, {72, 59}, {24, 59}], do: assert(pixel(rgb, x, y) == {240, 245, 250})
+  end
+
+  test "BVH traversal over a subdivided plane preserves its silhouette and lighting" do
+    vertices = for y <- -8..8, x <- -8..8, do: {x / 8, y / 8, 0}
+
+    triangles =
+      for y <- 0..15,
+          x <- 0..15,
+          i = 17 * y + x,
+          t <- [{i, i + 1, i + 18}, {i, i + 18, i + 17}],
+          do: t
+
+    grid = %{@layer | vertices: vertices, triangles: triangles}
+    assert {:ok, flat} = Raytrace.render(@camera, [@layer])
+    assert {:ok, subdivided} = Raytrace.render(@camera, [grid])
+
+    for {a, b} <- Enum.zip(:binary.bin_to_list(flat), :binary.bin_to_list(subdivided)),
+        do: assert_in_delta(a, b, 1)
+  end
+
   test "draft lighting stays even across a flat, unoccluded patch" do
     layer = %{@layer | color: {128, 128, 128}}
     assert {:ok, rgb} = Raytrace.render(@camera, [layer])
