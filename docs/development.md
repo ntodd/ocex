@@ -50,3 +50,23 @@ for long runs.
 The original coverage review used [OCP's binding tests](https://github.com/CadQuery/OCP/blob/b0495a71d10168b96cef8043ac39020a3fa45372/tests/test_ocp.py).
 OCEx tests use independent analytic measurements and invalid-input checks rather
 than copying Python test implementation or depending on a Python runtime.
+
+## Volume centroid properties
+
+`test/centroid_property_test.exs` runs 40 cases per property under
+`mix test`. It calculates expected centers from signed box volumes,
+rectangular strips and integrals of a cubic profile. A correct volume
+alone can hide a lost first moment. The tests vary the dimensions and
+placement and include cases where signed contributions cancel.
+
+The **Extended geometry properties** workflow runs nightly on Linux, on
+manual dispatch and when a PR changes the workflow itself. Each run uses
+three new seeds and 400 cases per property across `test/*_property_test.exs`.
+The log prints each command before starting the tests. Replay a failure on
+the same commit and runtime with the reported seed, for example
+
+```sh
+OCEX_PROPERTY_RUNS=400 mix test test/*_property_test.exs --seed 1408 --timeout 300000
+```
+
+Keep the smallest failing example as a regression when fixing a defect.

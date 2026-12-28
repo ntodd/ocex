@@ -170,8 +170,11 @@ defmodule OCEx.RobustnessTest do
         send(parent, {:shapes, body, ok(OCEx.faces(body)), ok(OCEx.edges(body))})
       end)
 
-    assert_receive {:shapes, body, faces, edges}
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+    # Native calls can queue behind other tests. A normal exit guarantees
+    # the producer already sent its shapes, so check delivery immediately.
+    assert_receive {:DOWN, ^monitor, :process, ^pid, reason}, 5_000
+    assert reason == :normal
+    assert_received {:shapes, body, faces, edges}
     :erlang.garbage_collect()
     assert_valid(body)
     for face <- faces, do: assert(match?({:ok, %{type: :plane}}, OCEx.face_info(face)))

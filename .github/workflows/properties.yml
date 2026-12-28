@@ -1,0 +1,56 @@
+name: Extended geometry properties
+on:
+  schedule:
+    - cron: '13 7 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths: ['.github/workflows/properties.yml']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  properties:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OpenCASCADE_DIR: ${{ github.workspace }}/.occt/lib/cmake/opencascade
+      MIX_ENV: test
+      OCEX_PROPERTY_RUNS: 400
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: '1.20.1'
+          otp-version: '29.0'
+          version-type: strict
+      - name: Native prerequisites
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake curl ca-certificates patch pkg-config libfreetype-dev libharfbuzz-dev
+      - run: mix deps.get --only test
+      - uses: actions/cache/restore@v4
+        id: occt
+        with:
+          path: .occt
+          key: occt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-occt.sh', 'scripts/check-allocator.cpp', 'scripts/patches/**') }}
+      - name: Build pinned OCCT
+        if: steps.occt.outputs.cache-hit != 'true'
+        run: sh scripts/install-occt.sh "$GITHUB_WORKSPACE/.occt"
+      - name: Cache verified OCCT installation
+        if: steps.occt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .occt
+          key: ${{ steps.occt.outputs.cache-primary-key }}
+      - name: Exercise all property suites with three replayable seeds
+        run: |
+          status=0
+          for offset in 0 1 2; do
+            seed=$((3 * GITHUB_RUN_NUMBER + offset))
+            echo "OCEX_PROPERTY_RUNS=$OCEX_PROPERTY_RUNS mix test test/*_property_test.exs --seed $seed --timeout 300000"
+            mix test test/*_property_test.exs --seed "$seed" --timeout 300000 || status=1
+          done
+          exit "$status"
