@@ -26,7 +26,7 @@ Persist a shape through BREP or STEP. Resource handles cannot be moved to anothe
 | `:non_planar_profile`, `:degenerate_extrusion` | Extrusion needs a planar face and displacement out of its plane |
 | `:empty_shape` | A measurement requires nonempty geometry, or a volume centroid has zero volume |
 | `:undefined_tangent` | The sampled edge derivative has no usable direction |
-| `:operation_failed` | A kernel builder or transfer did not complete |
+| `:operation_failed` | A kernel builder or transfer failed, or volume centroid integration failed because of missing surface geometry or numerical errors |
 | `:invalid_shape` | Returned or imported topology failed OCCT validation |
 | `:invalid_brep` | BREP data is malformed or incomplete |
 | `:io_error` | File exchange or serialization failed |

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Preserve signed first moments when measuring the volume centroid of a
+  trimmed solid. Partial cancellation could make the answer depend on face
+  order or scale even when the volume was correct. Missing surfaces and
+  failed centroid integration now return `{:error, :operation_failed}`.
 - Add XY planar filling with nonzero/even-odd rules, including intersecting
   contours, holes and multiple regions while retaining native curves.
 - Add stroke expansion with butt/round/square caps and miter/round/bevel joins,

@@ -910,7 +910,10 @@ defmodule OCEx do
   @doc """
   Returns the volume centroid in world coordinates.
 
-  Uses closed-shell volume properties with uniform density. Zero-volume
+  Uses uniform density and combines signed moments from closed shells,
+  so cavities subtract their contribution. If a surface is missing, integration
+  fails or a curved face's signed volume cancels at every attempted origin,
+  returns `{:error, :operation_failed}`. Zero-volume
   inputs, including a standalone face or empty compound, return
   `{:error, :empty_shape}`. For a face's area centroid use `face_info/1`.
   The centroid need not lie inside the material.
