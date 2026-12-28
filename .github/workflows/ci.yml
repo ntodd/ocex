@@ -18,7 +18,11 @@ jobs:
         beam:
           - {elixir: '1.18.4', otp: '27.3.4.16'}
           - {elixir: '1.20.1', otp: '29.0'}
-    runs-on: ${{ matrix.os }}
+    # Keep the x64 OCCT cache and send any fork PR to GitHub-hosted runners.
+    runs-on: >-
+      ${{ matrix.os == 'ubuntu-24.04' && (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+          && 'crew-l-x64' || matrix.os }}
     timeout-minutes: 60
     env:
       OpenCASCADE_DIR: ${{ github.workspace }}/.occt/lib/cmake/opencascade
@@ -31,7 +35,10 @@ jobs:
           version-type: strict
       - name: Native prerequisites
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake curl ca-certificates patch pkg-config libfreetype-dev libharfbuzz-dev
+        run: |
+          echo "Linux vCPUs $(nproc)"
+          grep '^MemTotal:' /proc/meminfo
+          sudo apt-get update && sudo apt-get install -y build-essential cmake curl ca-certificates patch pkg-config libfreetype-dev libharfbuzz-dev
       - name: Native font prerequisites (macOS)
         if: runner.os == 'macOS'
         run: brew install pkg-config freetype harfbuzz
@@ -43,6 +50,8 @@ jobs:
           path: .occt
           key: occt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-occt.sh', 'scripts/check-allocator.cpp', 'scripts/patches/**') }}
       - name: Build pinned OCCT
+        env:
+          OCEX_BUILD_JOBS: ${{ runner.environment == 'self-hosted' && '8' || '4' }}
         if: steps.occt.outputs.cache-hit != 'true'
         run: sh scripts/install-occt.sh "$GITHUB_WORKSPACE/.occt"
       - name: Tests and documentation
