@@ -81,6 +81,7 @@ defmodule OCEx.RaytraceTest do
           [%{@layer | triangles: [{0, 1, 4}]}],
           [%{@layer | triangles: [{-1, 1, 2}]}],
           [%{@layer | vertices: [{:bad, 0, 0}]}],
+          [%{@layer | vertices: [1 | 2]}],
           [:bad]
         ] do
       assert {:error, :invalid_scene} = Raytrace.render(@camera, layers)
@@ -126,6 +127,21 @@ defmodule OCEx.RaytraceTest do
     assert {:ok, _} = OCEx.box(1, 1, 1)
   end
 
+  test "an oversized length is rejected before the helper waits for the payload" do
+    port = Port.open({:spawn_executable, exe()}, [:binary, :exit_status])
+    assert Port.command(port, <<20_971_521::32>>)
+    assert_receive {^port, {:exit_status, 2}}, 3000
+  end
+
+  property "out-of-range native indices cannot read beyond a vertex array" do
+    {:ok, frame} = Frame.encode(@camera, [@layer], :draft, 1)
+
+    check all(index <- integer(4..0xFFFFFFFF), slot <- integer(1..6), max_runs: @runs) do
+      bad = replace(frame, byte_size(frame) - 4 * slot, <<index::32>>)
+      assert {:error, :invalid_scene} = Worker.run(exe(), bad, 96 * 80 * 3, 2000)
+    end
+  end
+
   @tag :tmp_dir
   test "missing, crashed and malformed helpers are tagged without leaking a reply", %{
     tmp_dir: tmp
@@ -152,8 +168,15 @@ defmodule OCEx.RaytraceTest do
     heavy = %{@camera | width: 1024, height: 1024}
     run = fn -> Raytrace.render(heavy, [@layer], threads: 1, quality: :final) end
 
-    assert {:error, :render_timeout} =
-             Raytrace.render(heavy, [@layer], threads: 1, quality: :final, timeout: 2)
+    timed =
+      Task.async(fn ->
+        Raytrace.render(heavy, [@layer], threads: 1, quality: :final, timeout: 300)
+      end)
+
+    assert eventually(fn -> length(children()) == 1 end)
+    [timed_pid] = children()
+    assert {:error, :render_timeout} = Task.await(timed)
+    assert eventually(fn -> gone?(timed_pid) end)
 
     tasks = for _ <- 1..2, do: Task.async(run)
 
@@ -190,7 +213,7 @@ defmodule OCEx.RaytraceTest do
 
   defp replace(data, index, value) do
     size = byte_size(value)
-    <<a::binary-size(index), _::binary-size(size), b::binary>> = data
+    <<a::binary-size(^index), _::binary-size(^size), b::binary>> = data
     a <> value <> b
   end
 

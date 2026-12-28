@@ -149,5 +149,5 @@ defmodule OCEx.MixProject do
     ]
   end
 
-  def application, do: [extra_applications: [:logger]]
+  def application, do: [extra_applications: [:logger], mod: {OCEx.Application, []}]
 end

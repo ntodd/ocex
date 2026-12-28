@@ -34,6 +34,20 @@ Run `elixir plate.exs`. For a Mix application, add `{:ocex, "~> 0.3.0"}` to its
 dependencies. Mix builds the NIF automatically. The exact OCCT toolkit must remain
 installed at runtime because the NIF dynamically links its libraries.
 
+## CPU studio rendering
+
+`OCEx.Raytrace.render/3` accepts a fitted camera and colored indexed meshes.
+It returns raw sRGB pixels in top-to-bottom row order. CMake builds the
+standalone helper alongside the NIF on macOS and Linux. Keep the executable
+`priv/ocex_raytrace` when packaging your application. The helper only sees
+numerical scene data. It cannot access native shape handles.
+
+Each render uses one supervised Port. The limit of two jobs applies per VM.
+A timeout or caller exit closes the Port. The helper watches stdin during
+tree construction and rendering and exits on EOF. The OS process boundary
+isolates a renderer crash from geometry operations. See the function docs
+for sample, size and thread limits.
+
 ## Supported operations
 
 | Area | Operations |
