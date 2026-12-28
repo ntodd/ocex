@@ -160,15 +160,19 @@ struct Sampler {
     state ^= state << 5;
     return (state & 0xffffff) * (1. / 16777216.);
   }
-  V direction() {
-    // Uniform point on a sphere via rejection in a disk.
-    for (;;) {
-      double x = 2 * sample() - 1, y = 2 * sample() - 1, r = x * x + y * y;
-      if (r < 1) {
-        double k = 2 * sqrt(1 - r);
-        return {x * k, y * k, 1 - 2 * r};
-      }
-    }
+};
+
+// One randomly rotated Fibonacci spiral per shading point. Stratified
+// heights and golden-angle spacing cover the sphere even in draft mode.
+struct Directions {
+  double phase, offset, step;
+  Directions(Sampler &rng, int count)
+      : phase(6.283185307179586 * rng.sample()), offset(rng.sample()), step(2. / count) {}
+  V operator()(int i) const {
+    double z = 1 - (i + offset) * step;
+    double r = sqrt(max(0., 1 - z * z));
+    double angle = phase + 2.399963229728653 * i;
+    return {r * cos(angle), r * sin(angle), z};
   }
 };
 
@@ -343,6 +347,7 @@ private:
   }
 
   V shade(V o, Sampler &rng) const {
+    Directions lightSamples(rng, samples);
     V d = view * (-1);
     double dist = depth * 2;
     int id = trace(o, d, dist);
@@ -352,7 +357,7 @@ private:
       V pt = o + d * ((ground - o.z) / d.z);
       double sum = 0;
       for (int i = 0; i < samples; ++i) {
-        V l = (V{-.12, .05, 1} + rng.direction() * .82).unit();
+        V l = (V{-.12, .05, 1} + lightSamples(i) * .82).unit();
         double h = extent;
         if (trace(pt, l, h) >= 0)
           sum += .78 / (1 + 7 * h / extent);
@@ -363,13 +368,14 @@ private:
     if (n.dot(d) > 0)
       n = n * (-1);
     V pt = o + d * dist + n * bias;
+    Directions ambientSamples(rng, samples);
     double ao = 0, direct = 0;
     for (int i = 0; i < samples; ++i) {
-      V ray = (n + rng.direction()).unit();
+      V ray = (n + ambientSamples(i)).unit();
       double h = .45 * extent;
       if (trace(pt, ray, h) >= 0)
         ao += 1 / (1 + 6 * h / extent);
-      V light = (key + rng.direction() * .48).unit();
+      V light = (key + lightSamples(i) * .48).unit();
       double cosine = max(n.dot(light), 0.);
       h = 2 * extent;
       if (cosine > 0 && trace(pt, light, h, true) < 0)
