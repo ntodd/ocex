@@ -42,6 +42,16 @@ defmodule OCEx.RaytraceTest do
     end
   end
 
+  test "draft lighting stays even across a flat, unoccluded patch" do
+    layer = %{@layer | color: {128, 128, 128}}
+    assert {:ok, rgb} = Raytrace.render(@camera, [layer])
+    values = for y <- 24..55, x <- 32..63, do: elem(pixel(rgb, x, y), 0)
+    mean = Enum.sum(values) / length(values)
+    variance = Enum.sum(for v <- values, do: (v - mean) * (v - mean)) / length(values)
+    assert_in_delta mean, 122, 3
+    assert :math.sqrt(variance) < 3
+  end
+
   property "scaling and translating a mesh and camera together preserve the entire image" do
     check all(
             shift <- integer(-100_000_000..100_000_000),
