@@ -5,6 +5,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
+#include <BOPAlgo_Alerts.hxx>
 #include <BRepAlgo_FaceRestrictor.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -18,6 +19,7 @@
 #include <gp_GTrsf.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepCheck_Shell.hxx>
+#include <BRepClass3d_SolidExplorer.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
@@ -322,8 +324,19 @@ Term face_info(ErlNifEnv *env, const TopoDS_Face &face) {
                    {"uv_bounds", enif_make_tuple4(env, number(env, u0), number(env, u1),
                                                   number(env, v0), number(env, v1))}});
 }
+// OCCT can finish with warnings after dropping a face intersection. A sweep
+// requires every boundary, even when the partial result is a valid solid.
+void require_complete(const BRepAlgoAPI_Algo &op) {
+  require(!op.HasWarning(STANDARD_TYPE(BOPAlgo_AlertIntersectionOfPairOfShapesFailed)) &&
+              !op.HasWarning(STANDARD_TYPE(BOPAlgo_AlertIntersectionFailed)) &&
+              !op.HasWarning(STANDARD_TYPE(BOPAlgo_AlertBuildingPCurveFailed)) &&
+              !op.HasWarning(STANDARD_TYPE(BOPAlgo_AlertSolidBuilderUnusedFaces)) &&
+              !op.HasWarning(STANDARD_TYPE(BOPAlgo_AlertFaceBuilderUnusedEdges)),
+          "sweep_failed");
+}
 template <class Operation>
-TopoDS_Shape boolean_many(const TopoDS_Shape &a, const std::vector<TopoDS_Shape> &values) {
+TopoDS_Shape boolean_many(const TopoDS_Shape &a, const std::vector<TopoDS_Shape> &values,
+                          bool complete = false) {
   Operation operation;
   TopTools_ListOfShape arguments, tools;
   arguments.Append(copy(a));
@@ -342,6 +355,8 @@ TopoDS_Shape boolean_many(const TopoDS_Shape &a, const std::vector<TopoDS_Shape>
   operation.SetRunParallel(faces >= 128);
   operation.Build();
   require(operation.IsDone() && !operation.HasErrors(), "operation_failed");
+  if (complete)
+    require_complete(operation);
   return operation.Shape();
 }
 template <class Operation> TopoDS_Shape boolean(const TopoDS_Shape &a, const TopoDS_Shape &b) {
@@ -771,6 +786,7 @@ Term mesh(ErlNifEnv *env, const TopoDS_Shape &original, double tolerance,
 
 #include "text_geometry.hpp"
 #include "planar_geometry.hpp"
+#include "swept_volume.hpp"
 
 Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) {
   auto arity = [&](size_t n) { require(a.size() == n); };
@@ -1063,6 +1079,10 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
       return resource(env, project_curves(source, target, gp_Dir(vector(env, a[3], true))));
     require(enif_is_identical(a[2], atom(env, "conical")));
     return resource(env, project_curves(source, target, xyz(env, a[3])));
+  }
+  if (op == "swept_volume") {
+    arity(2);
+    return resource(env, sweep::volume(shape(env, a[0]).value, vector(env, a[1], true)));
   }
   if (op == "extrude") {
     if (a.size() != 2)

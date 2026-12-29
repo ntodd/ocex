@@ -25,6 +25,10 @@ IO.puts("Verified isolated OCEx archive: native geometry, BREP/STEP round trips,
 {:ok, line} = OCEx.edge({0, 0, 0}, {0, 0, 10})
 {:ok, path} = OCEx.wire([line])
 {:ok, swept} = OCEx.sweep(section, path)
+{:ok, pin} = OCEx.cylinder(2, 7)
+{:ok, envelope} = OCEx.swept_volume(pin, {10, 0, 0})
+{:ok, amount} = OCEx.volume(envelope)
+true = abs(amount - 7 * (4 * :math.pi() + 40)) < 1.0e-6
 {:ok, last} = OCEx.translate(section, {0, 0, 10})
 {:ok, lofted} = OCEx.loft([section, last], ruled: false)
 for shape <- [swept, lofted] do

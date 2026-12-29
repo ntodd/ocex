@@ -83,6 +83,7 @@ for batch <- 1..20 do
         Stress.ok(OCEx.loft([section, last], ruled: false))
         path = Stress.ok(OCEx.wire([Stress.ok(OCEx.edge({0, 0, 0}, {0, 0, 10}))]))
         Stress.ok(OCEx.sweep(section, path))
+        Stress.ok(OCEx.swept_volume(Stress.ok(OCEx.cylinder(2, 5)), {2, 4, 1}))
         torus = Stress.ok(OCEx.torus(10, 2))
         mirrored = Stress.ok(OCEx.mirror(torus, {5, 0, 0}, {1, 1, 0}))
         {:ok, true} = OCEx.valid?(mirrored)
@@ -90,6 +91,7 @@ for batch <- 1..20 do
       for malformed <- [nil, [], %{}, make_ref(), [1 | 2], <<0, 255>>] do
         {:error, _} = OCEx.Native.call(:box, malformed)
         {:error, _} = OCEx.Native.call(:volume, [malformed])
+        {:error, _} = OCEx.Native.call(:swept_volume, [body.ref, malformed])
         {:error, _} = OCEx.Native.call(:bounds_envelope, [malformed])
         {:error, _} = OCEx.Native.call(:cut_removed, [body.ref, malformed])
         {:error, _} = OCEx.Native.call(:transform_chain, [body.ref, malformed])
@@ -105,4 +107,4 @@ for batch <- 1..20 do
   end)
   if Stress.count() > baseline, do: raise("native resources leaked in batch #{batch}")
 end
-IO.puts("Stress passed: 1,000 shape workloads, 100 checked cuts, 100 transform chains, 100 meshes, 100 shells, 100 lofts, 100 sweeps, 100 tori and mirrors, 100 drawing/sampling and split/section/draft/offset/thickening workloads, 30,000 malformed calls; native resources returned to baseline.")
+IO.puts("Stress passed: 1,000 shape workloads, 100 checked cuts, 100 transform chains, 100 meshes, 100 shells, 100 lofts, 100 profile and solid sweeps, 100 tori and mirrors, 100 drawing/sampling and split/section/draft/offset/thickening workloads, 36,000 malformed calls; native resources returned to baseline.")

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `OCEx.swept_volume/2` constructs the volume occupied by a solid during
+  straight translation, including the space between its endpoint poses.
+
 ## 0.5.0
 
 ### Studio rendering
