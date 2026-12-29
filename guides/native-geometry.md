@@ -34,7 +34,7 @@ parallel execution of independent operations. Input geometry remains immutable.
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Primitives | `box/3`, `cylinder/2`, `sphere/1`, `cone/3`, `torus/2`                                                                                                                   |
 | Profiles   | `edge/2`, `circle/1`, `arc/6`, `spline/1,2`, `bezier/1`, `wire/1`, `face/1`                                                                                               |
-| Modeling   | `extrude/2`, `revolve/4`, `loft/2`, `sweep/3`, `shell/4`, `split/4`, `section/3`, `draft/6`, `sew/1`, `offset/3`, `thicken/3`, `compound/1`, `cut/2`, `fuse/2`, `common/2`                                                                               |
+| Modeling   | `extrude/2`, `revolve/4`, `loft/2`, `sweep/3`, `swept_volume/2`, `shell/4`, `split/4`, `section/3`, `draft/6`, `sew/1`, `offset/3`, `thicken/3`, `compound/1`, `cut/2`, `fuse/2`, `common/2` |
 | Transforms | `translate/2`, `rotate/4`, `scale/2`, `mirror/3`                                                                                                                          |
 | Finishing  | `fillet/3`, `chamfer/3`, `clean/1`                                                                                                                            |
 | Topology   | `vertices/1`, `edges/1`, `wires/1`, `faces/1`, `shells/1`, `solids/1`, `shape_type/1`, `same?/2`                                                              |
@@ -48,6 +48,23 @@ parallel execution of independent operations. Input geometry remains immutable.
 `mesh/3` accepts absolute linear deflection in model units (default 0.1) and angular deflection in radians (default 0.5). Both must exceed 1e-7. Its map contains tuple-valued `vertices`, zero-based `triangles`, `triangles_per_face`, and numeric OCCT `face_types`. Triangle winding is outward for oriented solids. Vertices are indexed per face and may repeat at face boundaries; the mesh is not welded. Mesh creation operates on a copy. `write_stl/4` accepts the same two deflections. STL output is binary. BREP output is OCCT's text format without a persistent construction history.
 
 Writes return `{:ok, :ok}` and overwrite the requested file. They do not create parent directories. STEP exchange uses plain geometry rather than XCAF assembly/material metadata.
+
+## Sweep a solid through a translation
+
+A radius-2 cylinder moving sideways through 10 mm traces a stadium in
+cross section. Even when the start and end solids are disjoint, the
+intervening material belongs to the sweep.
+
+```elixir
+{:ok, roller} = OCEx.cylinder(2, 7)
+{:ok, path} = OCEx.swept_volume(roller, {10, 0, 0})
+{:ok, amount} = OCEx.volume(path)
+true = abs(amount - 7 * (4 * :math.pi() + 40)) < 1.0e-6
+```
+
+Use `sweep/3` instead for a planar wire following a spine. Solid sweeps
+accept straight translations only. Surfaces without a supported analytic
+silhouette return an error rather than a faceted approximation.
 
 ## Distance and feature measurements
 

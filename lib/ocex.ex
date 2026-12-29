@@ -521,6 +521,25 @@ defmodule OCEx do
   end
 
   @doc """
+  Returns the union of all positions of a solid translated along a segment.
+
+  `displacement` is a world vector, including the travel length, which must
+  exceed 1.0e-7 model units. Accepts a solid or nonempty collection of solids.
+  Overlapping paths are united. A disconnected result is a compound.
+
+  Unlike `sweep/3` this moves a complete body, without rotating it or sampling
+  poses. Supports planes, cylinders, spheres and cones. Other surfaces with
+  no supported silhouette construction return `:unsupported_sweep_surface`.
+  Empty or mixed input returns `:empty_shape` or `:wrong_shape_type`.
+  Degenerate partitions and invalid sweeps return `:sweep_failed` or a kernel
+  error. Work at a scale where features exceed native modeling tolerances.
+  Inputs retain their original geometry and revision.
+  """
+  @doc group: "Modeling"
+  @spec swept_volume(Shape.t(), point3()) :: result(Shape.t())
+  def swept_volume(body, displacement), do: shape(:swept_volume, [ref(body), displacement])
+
+  @doc """
   Sweeps one closed planar wire along an open wire, returning a capped solid.
 
   Place the profile in the plane through the path's starting vertex,
