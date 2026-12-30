@@ -7,6 +7,35 @@
 - `compound/1`, `cut_many/2` and `fuse_many/2` no longer change an empty shape
   passed to them. The shape's `to_brep/1` output used to differ afterward.
 
+### Performance
+
+Rebuilding whole models takes 45 to 52% less time on macOS and 37 to 50% less on Linux.
+Over 100 operations the mean saving is 64% and 61%, most of it in measurements. See the
+[benchmark results](https://github.com/ntodd/ocex/blob/main/benchmarks/README.md).
+
+Run `scripts/install-occt.sh` again to get all of it. See
+[Update an existing installation](installation.md#update-an-existing-installation).
+OCEx still builds with the OCCT 7.9.3 installation you have, but whole models then save
+only 6 to 12%.
+
+- `volume/1`, `area/1`, `center_of_mass/1` and `face_info/1` integrate planes,
+  cylinders, cones, spheres and tori directly. Measuring a tilted part with L-shaped
+  faces could take 30 seconds and now takes less than a millisecond (#12).
+- Shapes with 40 or more edges are checked in parallel, and booleans run in parallel
+  when their inputs have 60 or more faces in total. The installer patches data races in
+  OCCT for this. With an older installation OCEx now uses one thread, also for the
+  large batches that used several before.
+- Most results that were checked twice are checked once, and faces and edges listed
+  from a shape aren't checked again.
+- The installer builds OCCT without signal conversion and with a patch that skips
+  unused work in fillets, booleans and point classification.
+
+### Fixes
+
+- Shutting down the VM during a native call no longer crashes it (OTP 26 and later).
+- Measurements include the small gap when an edge stops short of its vertex, so they no
+  longer depend on where the gap is.
+
 ## 0.5.0
 
 ### Studio rendering
