@@ -1624,6 +1624,11 @@ int load(ErlNifEnv *env, void **data, Term) {
     delete s;
     return -1;
   }
+#if ERL_NIF_MAJOR_VERSION > 2 || ERL_NIF_MINOR_VERSION >= 17
+  // Halting destroys the toolkit's static objects. Let a running call finish
+  // first, because it still uses them.
+  enif_set_option(env, ERL_NIF_OPT_DELAY_HALT);
+#endif
   *data = s;
   return 0;
 }
