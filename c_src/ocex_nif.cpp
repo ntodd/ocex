@@ -215,11 +215,29 @@ Shape &shape(ErlNifEnv *env, Term term, TopAbs_ShapeEnum type = TopAbs_SHAPE) {
   require(type == TopAbs_SHAPE || result.value.ShapeType() == type, "wrong_shape_type");
   return result;
 }
-Term resource(ErlNifEnv *env, const TopoDS_Shape &value, std::shared_ptr<const int> revision = {}) {
-  require(!value.IsNull(), "operation_failed");
-  require(BRepCheck_Analyzer(value).IsValid(), "invalid_shape");
-  if (!revision)
-    revision = std::make_shared<const int>(0);
+// Counts subshapes, and stops at a limit to stay cheap on a large shape.
+int count(const TopoDS_Shape &value, TopAbs_ShapeEnum kind, int limit) {
+  int total = 0;
+  for (TopExp_Explorer it(value, kind); it.More() && total < limit; it.Next())
+    ++total;
+  return total;
+}
+// OCCT 7.9.3 has data races in its parallel mode. Faces that share a wire can fail
+// a parallel check at random. Our toolkit patch corrects them and defines this.
+#ifdef OCEX_OCCT_PARALLEL
+constexpr bool toolkit_threads = true;
+#else
+constexpr bool toolkit_threads = false;
+#endif
+// Waking the thread pool costs more than it saves on a small shape.
+bool valid(const TopoDS_Shape &value) {
+  const bool parallel = toolkit_threads && count(value, TopAbs_EDGE, 40) == 40;
+  return BRepCheck_Analyzer(value, true, parallel).IsValid();
+}
+// Keeps a shape that is known to be valid. A check covers every subshape, so a
+// face or edge of a stored shape doesn't need its own.
+Term store(ErlNifEnv *env, const TopoDS_Shape &value,
+           std::shared_ptr<const int> revision = std::make_shared<const int>(0)) {
   void *storage = enif_alloc_resource(state(env)->shape_type, sizeof(Shape));
   require(storage != nullptr, "out_of_memory");
   new (storage) Shape{value, std::move(revision), &state(env)->live_resources};
@@ -227,6 +245,11 @@ Term resource(ErlNifEnv *env, const TopoDS_Shape &value, std::shared_ptr<const i
   Term result = enif_make_resource(env, storage);
   enif_release_resource(storage);
   return result;
+}
+Term resource(ErlNifEnv *env, const TopoDS_Shape &value) {
+  require(!value.IsNull(), "operation_failed");
+  require(valid(value), "invalid_shape");
+  return store(env, value);
 }
 TopoDS_Shape copy_structure(const TopoDS_Shape &value, TopTools_DataMapOfShapeShape &copies) {
   // A member used several times stays one member. Place each use afterward.
@@ -240,8 +263,9 @@ TopoDS_Shape copy_structure(const TopoDS_Shape &value, TopTools_DataMapOfShapeSh
   }
   return copies.Find(source).Located(value.Location()).Oriented(value.Orientation());
 }
-TopoDS_Shape copy(const TopoDS_Shape &value) {
-  auto result = BRepBuilderAPI_Copy(value, true, false).Shape();
+// Curves and surfaces can stay shared if nothing edits the copy.
+TopoDS_Shape copy(const TopoDS_Shape &value, bool geometry = true) {
+  auto result = BRepBuilderAPI_Copy(value, geometry, false).Shape();
   // OCCT returns a shape without geometry, such as an empty compound, as it
   // is. Adding that to another shape would clear a flag on the caller's own.
   if (!result.IsPartner(value))
@@ -432,13 +456,13 @@ TopoDS_Shape boolean_many(const TopoDS_Shape &a, const std::vector<TopoDS_Shape>
   operation.SetTools(tools);
   operation.SetNonDestructive(true);
   // Small booleans lose more to scheduling than they gain. Parallelize only
-  // batches against substantial topology; use OCCT's pool without changing
-  // its process-wide size or releasing our resource/state lock.
-  int faces = 0;
-  if (values.size() >= 3)
-    for (TopExp_Explorer e(a, TopAbs_FACE); e.More() && faces < 128; e.Next())
-      ++faces;
-  operation.SetRunParallel(faces >= 128);
+  // against substantial topology; use OCCT's pool without changing its
+  // process-wide size or releasing our resource/state lock.
+  constexpr int substantial = 60;
+  int faces = count(a, TopAbs_FACE, substantial);
+  for (const auto &value : values)
+    faces += count(value, TopAbs_FACE, substantial);
+  operation.SetRunParallel(toolkit_threads && faces >= substantial);
   operation.Build();
   require(operation.IsDone() && !operation.HasErrors(), "operation_failed");
   if (complete)
@@ -736,7 +760,7 @@ TopoDS_Shape extrude_face(const TopoDS_Shape &face, const gp_Vec &vector, double
   draft.Build();
   require(draft.IsDone(), "draft_failed");
   result = draft.Shape();
-  require(result.ShapeType() == TopAbs_SOLID && BRepCheck_Analyzer(result).IsValid() &&
+  require(result.ShapeType() == TopAbs_SOLID && valid(result) &&
               solid_volume(result) > 1e-9,
           "invalid_solid");
   return result;
@@ -853,7 +877,6 @@ TopoDS_Shape offset_shape(const TopoDS_Shape &source, double distance, GeomAbs_J
       require(std::abs(solid_volume(outside)) <= tolerance, "invalid_offset");
     }
   }
-  require(BRepCheck_Analyzer(result).IsValid(), "invalid_shape");
   return result;
 }
 
@@ -983,7 +1006,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
   }
   if (op == "mirror") {
     arity(3);
-    auto body = copy(shape(env, a[0]).value);
+    const auto &body = shape(env, a[0]).value;
     gp_Trsf transform;
     transform.SetMirror(gp_Ax2(xyz(env, a[1]), gp_Dir(vector(env, a[2], true))));
     return resource(env, BRepBuilderAPI_Transform(body, transform, true).Shape());
@@ -1067,10 +1090,15 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
   }
   if (op == "clean") {
     arity(1);
-    ShapeUpgrade_UnifySameDomain builder(copy(shape(env, a[0]).value), true, true, true);
+    const auto &body = shape(env, a[0]).value;
+    const auto source = copy(body);
+    ShapeUpgrade_UnifySameDomain builder(source, true, true, true);
     builder.AllowInternalEdges(false);
     builder.Build();
-    return resource(env, builder.Shape());
+    // OCCT may edit curves of its input even when it finds nothing to merge.
+    // Drop that input for a new copy of the original, which has passed its check.
+    return builder.Shape().IsEqual(source) ? store(env, copy(body, false))
+                                           : resource(env, builder.Shape());
   }
   if (op == "edge_sample") {
     arity(2);
@@ -1126,7 +1154,6 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     require(wire.Closed(), "open_wire");
     BRepBuilderAPI_MakeFace builder(wire, true);
     require(builder.IsDone(), "operation_failed");
-    require(BRepCheck_Analyzer(builder.Face()).IsValid(), "invalid_shape");
     return resource(env, builder.Face());
   }
   if (op == "split" || op == "section") {
@@ -1250,7 +1277,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     require(frenet || enif_is_identical(a[2], atom(env, "corrected")));
     BRepBuilderAPI_MakeFace face(profile, true);
     require(face.IsDone(), "non_planar_profile");
-    require(BRepCheck_Analyzer(face.Face()).IsValid(), "invalid_shape");
+    require(valid(face.Face()), "invalid_shape");
     BRepTools_WireExplorer explorer(path);
     require(explorer.More(), "empty_path");
     auto start = explorer.CurrentVertex();
@@ -1437,7 +1464,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     common.SetNonDestructive(true);
     common.Build();
     require(common.IsDone() && !common.HasErrors(), "operation_failed");
-    require(BRepCheck_Analyzer(common.Shape()).IsValid(), "invalid_shape");
+    require(valid(common.Shape()), "invalid_shape");
     return enif_make_tuple2(env, result, number(env, solid_volume(common.Shape())));
   }
   if (op == "cut_many" || op == "fuse_many") {
@@ -1542,7 +1569,6 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
         builder.Add(radius, TopoDS::Edge(copier.ModifiedShape(selected(i))));
       builder.Build();
       require(builder.IsDone(), "operation_failed");
-      require(BRepCheck_Analyzer(builder.Shape()).IsValid(), "invalid_shape");
       return resource(env, builder.Shape());
     }
     BRepFilletAPI_MakeChamfer builder(copied);
@@ -1550,7 +1576,6 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
       builder.Add(radius, TopoDS::Edge(copier.ModifiedShape(selected(i))));
     builder.Build();
     require(builder.IsDone(), "operation_failed");
-    require(BRepCheck_Analyzer(builder.Shape()).IsValid(), "invalid_shape");
     return resource(env, builder.Shape());
   }
   for (auto kind :
@@ -1563,7 +1588,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
       TopExp::MapShapes(body.value, kind, items);
       std::vector<Term> result;
       for (int i = 1; i <= items.Extent(); ++i)
-        result.push_back(resource(env, items(i), body.revision));
+        result.push_back(store(env, items(i), body.revision));
       return list(env, result);
     }
   }
@@ -1577,7 +1602,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
   }
   if (op == "valid") {
     arity(1);
-    return atom(env, BRepCheck_Analyzer(shape(env, a[0]).value).IsValid() ? "true" : "false");
+    return atom(env, valid(shape(env, a[0]).value) ? "true" : "false");
   }
   if (op == "volume" || op == "area" || op == "length" || op == "center_of_mass") {
     arity(1);
@@ -1647,7 +1672,6 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
       throw Error{"invalid_brep"};
     }
     require(!result.IsNull() && !stream.fail(), "invalid_brep");
-    require(BRepCheck_Analyzer(result).IsValid(), "invalid_shape");
     return resource(env, result);
   }
   if (op == "write_step") {
@@ -1666,7 +1690,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     require(reader.ReadFile(path.c_str()) == IFSelect_RetDone, "io_error");
     require(reader.TransferRoots() > 0, "invalid_shape");
     auto result = reader.OneShape();
-    require(!result.IsNull() && BRepCheck_Analyzer(result).IsValid(), "invalid_shape");
+    require(!result.IsNull(), "invalid_shape");
     return resource(env, result);
   }
   if (op == "write_stl") {

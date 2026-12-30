@@ -39,6 +39,31 @@ defmodule OCEx.CurvesCleanupTest do
     assert {:error, :foreign_subshape} = OCEx.fillet(clean, [hd(ok(OCEx.edges(joined)))], 1)
   end
 
+  test "cleanup with nothing to merge returns a separate copy" do
+    body = ok(OCEx.cut(ok(OCEx.box(10, 10, 10)), ok(OCEx.sphere(4))))
+    before = ok(OCEx.to_brep(body))
+    clean = ok(OCEx.clean(body))
+    assert ok(OCEx.valid?(clean))
+    assert_in_delta ok(OCEx.volume(clean)), ok(OCEx.volume(body)), 1.0e-9
+    assert ok(OCEx.bounds(clean)) == ok(OCEx.bounds(body))
+
+    for kind <- [&OCEx.faces/1, &OCEx.edges/1, &OCEx.vertices/1] do
+      [old, new] = for shape <- [body, clean], do: ok(kind.(shape))
+      assert length(old) == length(new)
+      refute Enum.any?(Enum.zip(old, new), fn {a, b} -> ok(OCEx.same?(a, b)) end)
+    end
+
+    refute ok(OCEx.same?(body, clean))
+    copied = ok(OCEx.to_brep(clean))
+    assert {:error, :foreign_subshape} = OCEx.fillet(clean, [hd(ok(OCEx.edges(body)))], 1)
+    assert {:ok, _} = OCEx.fillet(clean, [Enum.find(ok(OCEx.edges(clean)), &line?/1)], 1)
+    assert {:ok, _} = OCEx.cut(clean, ok(OCEx.box(3, 3, 12)))
+    assert ok(OCEx.to_brep(body)) == before
+    assert ok(OCEx.to_brep(clean)) == copied
+  end
+
+  defp line?(edge), do: ok(OCEx.edge_info(edge)).type == :line
+
   test "cylinder axes follow placement and line intersections measure thickness" do
     body =
       OCEx.cylinder(2, 10)

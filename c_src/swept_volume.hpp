@@ -7,7 +7,7 @@ void add_prism(const TopoDS_Face &patch, const gp_Vec &travel, Shapes &tools) {
   BRepPrimAPI_MakePrism prism(patch, travel, true);
   require(prism.IsDone() && prism.Shape().ShapeType() == TopAbs_SOLID, "sweep_failed");
   auto solid = TopoDS::Solid(prism.Shape());
-  require(BRepLib::OrientClosedSolid(solid) && BRepCheck_Analyzer(solid).IsValid() &&
+  require(BRepLib::OrientClosedSolid(solid) && valid(solid) &&
               solid_volume(solid) > 0,
           "sweep_failed");
   tools.push_back(solid);
