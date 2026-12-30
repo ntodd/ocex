@@ -1,0 +1,450 @@
+--- a/adm/cmake/occt_defs_flags.cmake
++++ b/adm/cmake/occt_defs_flags.cmake
+@@ -42,7 +42,6 @@
+     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-deprecated-declarations")
+     set (CMAKE_C_FLAGS   "${CMAKE_C_FLAGS}   -Wno-deprecated-declarations")
+   endif()
+-  add_definitions(-DOCC_CONVERT_SIGNALS)
+ endif()
+ 
+ # enable structured exceptions for MSVC
+--- a/src/BRep/BRep_Tool.cxx
++++ b/src/BRep/BRep_Tool.cxx
+@@ -26,10 +26,14 @@
+ #include <BRep_Tool.hxx>
+ #include <BRep_TVertex.hxx>
+ #include <ElSLib.hxx>
++#include <Geom2d_Circle.hxx>
+ #include <Geom2d_Curve.hxx>
++#include <Geom2d_Line.hxx>
+ #include <Geom2d_TrimmedCurve.hxx>
+ #include <Geom2dAdaptor.hxx>
++#include <Geom_Circle.hxx>
+ #include <Geom_Curve.hxx>
++#include <Geom_Line.hxx>
+ #include <Geom_OffsetSurface.hxx>
+ #include <Geom_Plane.hxx>
+ #include <Geom_RectangularTrimmedSurface.hxx>
+@@ -38,6 +42,8 @@
+ #include <GeomAdaptor_Curve.hxx>
+ #include <GeomAdaptor_Surface.hxx>
+ #include <GeomProjLib.hxx>
++#include <gp_Circ2d.hxx>
++#include <gp_Lin2d.hxx>
+ #include <gp_Pnt.hxx>
+ #include <gp_Pnt2d.hxx>
+ #include <NCollection_IncAllocator.hxx>
+@@ -347,8 +353,86 @@
+   if (theIsStored)
+     *theIsStored = Standard_False;
+   return CurveOnPlane(E, S, L, First, Last);
++}
++
++// Lines and circles that lie in a plane keep their type and parameters there. ProjectToPlane
++// repeats the arithmetic of GeomProjLib::ProjectOnPlane and ProjLib_ProjectedCurve for them, so the
++// result is the same. It returns null for every other curve.
++static gp_Pnt ProjectPnt(const gp_Ax3& thePlane, const gp_Pnt& thePoint)
++{
++  const gp_Dir& aDir   = thePlane.Direction();
++  Standard_Real aShift = gp_Vec(thePoint, thePlane.Location()) * gp_Vec(aDir);
++  aShift /= aDir * aDir;
++  gp_Pnt aPnt;
++  aPnt.SetXYZ(thePoint.XYZ() + aShift * aDir.XYZ());
++  return aPnt;
++}
++
++static gp_Vec ProjectVec(const gp_Ax3& thePlane, const gp_Vec& theVec)
++{
++  const gp_Dir& aDir = thePlane.Direction();
++  gp_Vec        aVec = theVec;
++  aVec -= ((theVec * gp_Vec(aDir)) / (aDir * aDir)) * gp_Vec(aDir);
++  return aVec;
+ }
+ 
++static gp_Pnt2d ToPlane(const gp_Ax3& thePlane, const gp_Pnt& thePoint)
++{
++  const gp_Vec aVec(thePlane.Location(), thePoint);
++  return gp_Pnt2d(aVec.Dot(gp_Vec(thePlane.XDirection())), aVec.Dot(gp_Vec(thePlane.YDirection())));
++}
++
++static gp_Dir2d ToPlane(const gp_Ax3& thePlane, const gp_Dir& theDir)
++{
++  return gp_Dir2d(theDir.Dot(thePlane.XDirection()), theDir.Dot(thePlane.YDirection()));
++}
++
++static Handle(Geom2d_Curve) ProjectToPlane(const Handle(Geom_Curve)& theCurve,
++                                           const gp_Ax3&             thePlane)
++{
++  if (theCurve->DynamicType() == STANDARD_TYPE(Geom_Line))
++  {
++    const gp_Lin aLine = static_cast<const Geom_Line*>(theCurve.get())->Lin();
++    const gp_Vec aDir  = ProjectVec(thePlane, gp_Vec(aLine.Direction()));
++    if (Abs(aDir.Magnitude() - 1.) < Precision::Confusion())
++    {
++      return new Geom2d_Line(gp_Lin2d(ToPlane(thePlane, ProjectPnt(thePlane, aLine.Location())),
++                                      ToPlane(thePlane, gp_Dir(aDir))));
++    }
++  }
++  else if (theCurve->DynamicType() == STANDARD_TYPE(Geom_Circle))
++  {
++    const gp_Circ       aCirc   = static_cast<const Geom_Circle*>(theCurve.get())->Circ();
++    const gp_Dir&       aX      = aCirc.Position().XDirection();
++    const gp_Dir&       aY      = aCirc.Position().YDirection();
++    const gp_Vec        aVecX   = ProjectVec(thePlane, gp_Vec(aX));
++    const gp_Vec        aVecY   = ProjectVec(thePlane, gp_Vec(aY));
++    const Standard_Real aRadius = aCirc.Radius();
++    constexpr Standard_Real aSquareTol = Precision::Approximation() * Precision::Approximation();
++    if (aVecX.SquareMagnitude() < aSquareTol || aVecY.SquareMagnitude() < aSquareTol
++        || aVecX.CrossSquareMagnitude(aVecY) < aSquareTol
++        || !gp_Dir(aVecX).IsNormal(gp_Dir(aVecY), Precision::Angular()))
++    {
++      return Handle(Geom2d_Curve)();
++    }
++    const gp_Pnt        aCenter   = ProjectPnt(thePlane, aCirc.Location());
++    const Standard_Real aProjectX = aCenter.Distance(
++      ProjectPnt(thePlane, aCirc.Location().Translated(aRadius * gp_Vec(aX))));
++    const Standard_Real aProjectY = aCenter.Distance(
++      ProjectPnt(thePlane, aCirc.Location().Translated(aRadius * gp_Vec(aY))));
++    if (Abs(aProjectX - aProjectY) < Precision::Confusion())
++    {
++      const gp_Dir aDirX(aVecX);
++      const gp_Ax2 anAxes(aCenter, aDirX ^ gp_Dir(aVecY), aDirX);
++      return new Geom2d_Circle(gp_Circ2d(gp_Ax22d(ToPlane(thePlane, anAxes.Location()),
++                                                  ToPlane(thePlane, anAxes.XDirection()),
++                                                  ToPlane(thePlane, anAxes.YDirection())),
++                                         aProjectX));
++    }
++  }
++  return Handle(Geom2d_Curve)();
++}
++
+ //=======================================================================
+ // function : CurveOnPlane
+ // purpose  : For planar surface returns projection of the edge on the plane
+@@ -394,6 +478,15 @@
+     C3D                  = Handle(Geom_Curve)::DownCast(C3D->Transformed(aTrsf));
+     f                    = C3D->TransformedParameter(f, aTrsf);
+     l                    = C3D->TransformedParameter(l, aTrsf);
++  }
++
++  if (l - f > Precision::Confusion())
++  {
++    Handle(Geom2d_Curve) aDirect = ProjectToPlane(C3D, GP->Position());
++    if (!aDirect.IsNull())
++    {
++      return aDirect;
++    }
+   }
+ 
+   // Perform projection
+--- a/src/BRepClass3d/BRepClass3d_SClassifier.cxx
++++ b/src/BRepClass3d/BRepClass3d_SClassifier.cxx
+@@ -153,6 +153,10 @@
+               TopoDS_Shape               aLocalShape   = aSE.CurrentFace();
+               TopoDS_Face                CurFace       = TopoDS::Face(aLocalShape);
+               IntCurvesFace_Intersector& Intersector3d = aSE.Intersector(CurFace);
++              if (Intersector3d.IsOut(aLin))
++              {
++                continue;
++              }
+               Intersector3d.Perform(aLin, -RealLast(), parmin);
+ 
+               if (Intersector3d.IsDone())
+@@ -353,6 +357,10 @@
+             TopoDS_Shape               aLocalShape   = SolidExplorer.CurrentFace();
+             TopoDS_Face                f             = TopoDS::Face(aLocalShape);
+             IntCurvesFace_Intersector& Intersector3d = SolidExplorer.Intersector(f);
++            if (Intersector3d.IsOut(L))
++            {
++              continue;
++            }
+ 
+             // Prolong segment, since there are cases when
+             // the intersector does not find intersection points with the original
+--- a/src/BRepClass3d/BRepClass3d_SolidExplorer.cxx
++++ b/src/BRepClass3d/BRepClass3d_SolidExplorer.cxx
+@@ -20,7 +20,6 @@
+ //  Modified by skv - Thu Sep  4 12:29:30 2003 OCC578
+ 
+ //-- Process the case of a hole!!
+-#define REJECTION 1
+ 
+ //-- To printf on NT
+ 
+@@ -914,9 +913,7 @@
+   }
+ #endif
+ 
+-#if REJECTION
+-  BRepBndLib::Add(myShape, myBox);
+-#endif
++  myBox.SetVoid();
+ 
+   // since the internal/external parts should be avoided in tree filler,
+   // there is no need to add these parts in the EV map as well
+@@ -1108,6 +1105,10 @@
+ 
+ const Bnd_Box& BRepClass3d_SolidExplorer::Box() const
+ {
++  if (myBox.IsVoid() && !myShape.IsNull())
++  {
++    BRepBndLib::Add(myShape, myBox);
++  }
+   return (myBox);
+ }
+ 
+--- a/src/BRepClass3d/BRepClass3d_SolidExplorer.hxx
++++ b/src/BRepClass3d/BRepClass3d_SolidExplorer.hxx
+@@ -195,7 +195,7 @@
+                                                const gp_Pnt2d&                    theP2d) const;
+ 
+ private:
+-  Bnd_Box                    myBox;
++  mutable Bnd_Box            myBox; //!< filled by the first call of Box()
+   TopoDS_Shape               myShape;
+   Standard_Boolean           myReject;
+   Standard_Integer           myFirstFace;
+--- a/src/BRepTopAdaptor/BRepTopAdaptor_TopolTool.cxx
++++ b/src/BRepTopAdaptor/BRepTopAdaptor_TopolTool.cxx
+@@ -86,13 +86,6 @@
+   myNbSamplesU = -1;
+   myS          = S;
+   myCurves.Clear();
+-  TopExp_Explorer ex(myFace, TopAbs_EDGE);
+-  for (; ex.More(); ex.Next())
+-  {
+-    Handle(BRepAdaptor_Curve2d) aCurve =
+-      new BRepAdaptor_Curve2d(BRepAdaptor_Curve2d(TopoDS::Edge(ex.Current()), myFace));
+-    myCurves.Append(aCurve);
+-  }
+   myCIterator = TColStd_ListIteratorOfListOfTransient();
+ }
+ 
+@@ -111,6 +104,14 @@
+ 
+ void BRepTopAdaptor_TopolTool::Init()
+ {
++  // Classification and sampling don't iterate the boundary, so its curves are built here.
++  if (myCurves.IsEmpty() && !myFace.IsNull())
++  {
++    for (TopExp_Explorer ex(myFace, TopAbs_EDGE); ex.More(); ex.Next())
++    {
++      myCurves.Append(new BRepAdaptor_Curve2d(TopoDS::Edge(ex.Current()), myFace));
++    }
++  }
+   myCIterator.Initialize(myCurves);
+ }
+ 
+--- a/src/ChFi3d/ChFi3d.cxx
++++ b/src/ChFi3d/ChFi3d.cxx
+@@ -33,6 +33,13 @@
+ 
+ static void Correct2dPoint(const TopoDS_Face& theF, gp_Pnt2d& theP2d);
+ 
++// Number of points used to sample a face.
++static Standard_Integer NbFaceSamples(const TopoDS_Face& theFace)
++{
++  BRepTopAdaptor_TopolTool aTool(new BRepAdaptor_Surface(theFace));
++  return aTool.NbSamples();
++}
++
+ //
+ 
+ //=================================================================================================
+@@ -203,24 +210,21 @@
+   if (aSurf1.IsNull() || aSurf2.IsNull())
+     return Standard_False;
+ 
+-  // Computation of the number of samples on the edge.
+-  BRepAdaptor_Surface              aBAS1(theFace1);
+-  BRepAdaptor_Surface              aBAS2(theFace2);
+-  Handle(BRepAdaptor_Surface)      aBAHS1      = new BRepAdaptor_Surface(aBAS1);
+-  Handle(BRepAdaptor_Surface)      aBAHS2      = new BRepAdaptor_Surface(aBAS2);
+-  Handle(BRepTopAdaptor_TopolTool) aTool1      = new BRepTopAdaptor_TopolTool(aBAHS1);
+-  Handle(BRepTopAdaptor_TopolTool) aTool2      = new BRepTopAdaptor_TopolTool(aBAHS2);
+-  Standard_Integer                 aNbSamples1 = aTool1->NbSamples();
+-  Standard_Integer                 aNbSamples2 = aTool2->NbSamples();
+-  Standard_Integer                 aNbSamples  = Max(aNbSamples1, aNbSamples2);
+-
+-  // Computation of the continuity.
++  // Computation of the continuity. The first sample is at the start of the edge for any number of
++  // samples, so sharp edges are rejected before the boundaries of both faces are traversed.
+   Standard_Real    aPar;
+-  Standard_Real    aDelta = (aLast - aFirst) / (aNbSamples - 1);
++  Standard_Real    aDelta     = 0.;
++  Standard_Integer aNbSamples = 2;
+   Standard_Integer i, nbNotDone = 0;
+ 
+   for (i = 1, aPar = aFirst; i <= aNbSamples; i++, aPar += aDelta)
+   {
++    if (i == 2)
++    {
++      aNbSamples = Max(NbFaceSamples(theFace1), NbFaceSamples(theFace2));
++      aDelta     = (aLast - aFirst) / (aNbSamples - 1);
++      aPar       = aFirst + aDelta;
++    }
+     if (i == aNbSamples)
+       aPar = aLast;
+ 
+--- a/src/IntCurvesFace/IntCurvesFace_Intersector.cxx
++++ b/src/IntCurvesFace/IntCurvesFace_Intersector.cxx
+@@ -38,6 +38,9 @@
+ #include <BRep_Tool.hxx>
+ #include <TopoDS.hxx>
+ #include <GeomAPI_ProjectPointOnCurve.hxx>
++#include <Geom_BSplineSurface.hxx>
++#include <Geom_BezierSurface.hxx>
++#include <TColgp_Array2OfPnt.hxx>
+ 
+ IMPLEMENT_STANDARD_RTTIEXT(IntCurvesFace_Intersector, Standard_Transient)
+ 
+@@ -129,6 +132,8 @@
+       done(Standard_False),
+       myReady(Standard_False),
+       nbpnt(0),
++      myNbSamplesU(0),
++      myNbSamplesV(0),
+       myUseBoundTol(UseBToler),
+       myIsParallel(Standard_False)
+ {
+@@ -193,24 +198,70 @@
+       return; // surface has no extension along one of directions
+     }
+ 
+-    Standard_Integer NbUOnS = Hsurface->NbUIntervals(GeomAbs_C2);
+-    Standard_Integer NbVOnS = Hsurface->NbVIntervals(GeomAbs_C2);
++    myNbSamplesU = nbsu;
++    myNbSamplesV = nbsv;
++  }
++  myReady = Standard_True;
++}
+ 
+-    if (NbUOnS > 1 || NbVOnS > 1)
++//=================================================================================================
++
++void IntCurvesFace_Intersector::BuildPolyhedron() const
++{
++  if (myPolyhedron || myNbSamplesU == 0)
++  {
++    return;
++  }
++  if (Hsurface->NbUIntervals(GeomAbs_C2) > 1 || Hsurface->NbVIntervals(GeomAbs_C2) > 1)
++  {
++    Handle(TColStd_HArray1OfReal) UPars, VPars;
++    ComputeSamplePars(Hsurface, myNbSamplesU, myNbSamplesV, UPars, VPars);
++    myPolyhedron.reset(new IntCurveSurface_ThePolyhedronOfHInter(Hsurface,
++                                                                 UPars->ChangeArray1(),
++                                                                 VPars->ChangeArray1()));
++  }
++  else
++  {
++    myPolyhedron.reset(new IntCurveSurface_ThePolyhedronOfHInter(Hsurface,
++                                                                 myNbSamplesU,
++                                                                 myNbSamplesV,
++                                                                 Hsurface->FirstUParameter(),
++                                                                 Hsurface->FirstVParameter(),
++                                                                 Hsurface->LastUParameter(),
++                                                                 Hsurface->LastVParameter()));
++  }
++}
++
++//=================================================================================================
++
++Standard_Boolean IntCurvesFace_Intersector::IsOut(const gp_Lin& L) const
++{
++  const GeomAbs_SurfaceType aType = Hsurface->GetType();
++  if (aType != GeomAbs_BSplineSurface && aType != GeomAbs_BezierSurface)
++  {
++    return Standard_False;
++  }
++  if (!myHull)
++  {
++    // A spline surface lies inside the convex hull of its control points.
++    TColgp_Array2OfPnt aPoles(1, Hsurface->NbUPoles(), 1, Hsurface->NbVPoles());
++    if (aType == GeomAbs_BSplineSurface)
+     {
+-      Handle(TColStd_HArray1OfReal) UPars, VPars;
+-      ComputeSamplePars(Hsurface, nbsu, nbsv, UPars, VPars);
+-      myPolyhedron.reset(new IntCurveSurface_ThePolyhedronOfHInter(Hsurface,
+-                                                                   UPars->ChangeArray1(),
+-                                                                   VPars->ChangeArray1()));
++      Hsurface->BSpline()->Poles(aPoles);
+     }
+     else
+     {
+-      myPolyhedron.reset(
+-        new IntCurveSurface_ThePolyhedronOfHInter(Hsurface, nbsu, nbsv, U0, V0, U1, V1));
++      Hsurface->Bezier()->Poles(aPoles);
++    }
++    myHull.reset(new Bnd_Box());
++    for (TColgp_Array2OfPnt::Iterator aPole(aPoles); aPole.More(); aPole.Next())
++    {
++      myHull->Add(aPole.Value());
+     }
++    // The margin exceeds the tolerance of the intersection and of the face.
++    myHull->Enlarge(Tol + BRep_Tool::Tolerance(face) + 0.001 * Sqrt(myHull->SquareExtent()));
+   }
+-  myReady = Standard_True;
++  return myHull->IsOut(L);
+ }
+ 
+ //=================================================================================================
+@@ -371,6 +422,7 @@
+   Standard_Real             parinf = ParMin;
+   Standard_Real             parsup = ParMax;
+   //
++  BuildPolyhedron();
+   if (!myPolyhedron)
+   {
+     HICS.Perform(HLL, Hsurface);
+@@ -462,6 +514,7 @@
+   Standard_Real parinf = ParMin;
+   Standard_Real parsup = ParMax;
+ 
++  BuildPolyhedron();
+   if (!myPolyhedron)
+   {
+     HICS.Perform(HCu, Hsurface);
+@@ -499,6 +552,7 @@
+ //============================================================================
+ Bnd_Box IntCurvesFace_Intersector::Bounding() const
+ {
++  BuildPolyhedron();
+   if (myPolyhedron)
+   {
+     return myPolyhedron->Bounding();
+--- a/src/IntCurvesFace/IntCurvesFace_Intersector.hxx
++++ b/src/IntCurvesFace/IntCurvesFace_Intersector.hxx
+@@ -127,6 +127,10 @@
+ 
+   Standard_EXPORT Bnd_Box Bounding() const;
+ 
++  //! Returns true if the line passes outside the control points of a spline face, and so can't
++  //! meet it. Always false for other surfaces.
++  Standard_EXPORT Standard_Boolean IsOut(const gp_Lin& L) const;
++
+   //! Sets the boundary tolerance flag
+   Standard_EXPORT void SetUseBoundToler(Standard_Boolean UseBToler);
+ 
+@@ -137,6 +141,9 @@
+ 
+ protected:
+ private:
++  //! Builds the polyhedron of a surface that has no direct intersection, on its first use.
++  void BuildPolyhedron() const;
++
+   Standard_EXPORT void InternalCall(const IntCurveSurface_HInter& HICS,
+                                     const Standard_Real           pinf,
+                                     const Standard_Real           psup);
+@@ -150,7 +157,10 @@
+   Standard_Boolean                                       myReady;
+   Standard_Integer                                       nbpnt;
+   TopoDS_Face                                            face;
+-  std::unique_ptr<IntCurveSurface_ThePolyhedronOfHInter> myPolyhedron;
++  Standard_Integer                                       myNbSamplesU;
++  Standard_Integer                                       myNbSamplesV;
++  mutable std::unique_ptr<IntCurveSurface_ThePolyhedronOfHInter> myPolyhedron;
++  mutable std::unique_ptr<Bnd_Box>                               myHull;
+   std::unique_ptr<Bnd_BoundSortBox>                      myBndBounding;
+   Standard_Boolean                                       myUseBoundTol;
+   Standard_Boolean myIsParallel; // Curve is "parallel" face surface

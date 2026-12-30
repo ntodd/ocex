@@ -37,12 +37,26 @@ export OpenCASCADE_DIR="$HOME/.local/occt-7.9.3/lib/cmake/opencascade"
 
 The script downloads tag `V7_9_3` from the official OCCT repository and verifies
 SHA-256 `5ecf094ec6b12d5413dfb851d8c3590c354058aee556e32e408bdfbf8c357d57`
-before compiling. It applies the bundled allocator-alignment correction described
-in [the patch notes](https://github.com/ntodd/ocex/blob/main/scripts/patches/README.md)
+before compiling. It applies the bundled allocator, threading and performance patches
+described in [the patch notes](https://github.com/ntodd/ocex/blob/main/scripts/patches/README.md)
 and checks allocation alignment against the installed library. It builds the required toolkits and their dependencies as shared
 libraries with OCCT range/exception checks enabled (`BUILD_RELEASE_DISABLE_EXCEPTIONS=OFF`), with drawing tools and external graphics integrations disabled. No
 root access is needed for a prefix you own. The default build uses four jobs;
 set `OCEX_BUILD_JOBS=2` on a memory-constrained machine. Allow several minutes.
+
+### Update an existing installation
+
+OCEx still compiles against an OCCT 7.9.3 installation made with an earlier OCEx, but
+runs slower on it and doesn't use threads. Rebuild the toolkit, then rebuild OCEx in
+each project:
+
+```sh
+sh scripts/install-occt.sh
+mix deps.clean ocex --build
+```
+
+The patches change the layout of some OCCT classes. If another native program uses the
+same installation, rebuild it as well.
 
 For a custom prefix, keep `OpenCASCADE_DIR` set when compiling. The default source install prefix is
 `$HOME/.local/occt-7.9.3`. An unversioned `brew install opencascade` is not the
@@ -124,4 +138,4 @@ architectures, OTP installations, and C++ runtimes. Do not copy a macOS NIF to L
   users can use `force: true` for that rebuild.
 
 OCEx source is MIT licensed. OCCT is a separate dependency under its own license
-and exception; the Hex archive includes the small documented patch, not a full toolkit source tree or binaries.
+and exception; the Hex archive includes the documented patches, not a full toolkit source tree or binaries.

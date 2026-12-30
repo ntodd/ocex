@@ -1,0 +1,465 @@
+--- a/src/BRepCheck/BRepCheck_Edge.cxx
++++ b/src/BRepCheck/BRepCheck_Edge.cxx
+@@ -258,18 +258,15 @@
+ 
+ void BRepCheck_Edge::InContext(const TopoDS_Shape& S)
+ {
+-  Handle(BRepCheck_HListOfStatus) aHList;
+-  {
+-    Standard_Mutex::Sentry aLock(myMutex.get());
+-    if (myMap.IsBound(S))
+-    {
+-      return;
+-    }
+-
+-    Handle(BRepCheck_HListOfStatus) aNewList = new BRepCheck_HListOfStatus();
+-    aHList                                   = *myMap.Bound(S, aNewList);
++  // Two faces can use this edge, and share the curve adaptor, which caches its last span.
++  Standard_Mutex::Sentry aLock(myMutex.get());
++  if (myMap.IsBound(S))
++  {
++    return;
+   }
+ 
++  Handle(BRepCheck_HListOfStatus) aHList = *myMap.Bound(S, new BRepCheck_HListOfStatus());
++
+   BRepCheck_ListOfStatus& lst = *aHList;
+ 
+   Handle(BRep_TEdge)& TE  = *((Handle(BRep_TEdge)*)&myShape.TShape());
+--- a/src/BRepCheck/BRepCheck_Shell.cxx
++++ b/src/BRepCheck/BRepCheck_Shell.cxx
+@@ -175,16 +175,14 @@
+ 
+ void BRepCheck_Shell::InContext(const TopoDS_Shape& S)
+ {
+-  Handle(BRepCheck_HListOfStatus) aHList;
++  // Two solids can use this shell, and share the results of Closed() and Orientation().
++  Standard_Mutex::Sentry aLock(myMutex.get());
++  if (myMap.IsBound(S))
+   {
+-    Standard_Mutex::Sentry aLock(myMutex.get());
+-    if (myMap.IsBound(S))
+-    {
+-      return;
+-    }
+-    Handle(BRepCheck_HListOfStatus) aNewList = new BRepCheck_HListOfStatus();
+-    aHList                                   = *myMap.Bound(S, aNewList);
++    return;
+   }
++
++  Handle(BRepCheck_HListOfStatus) aHList = *myMap.Bound(S, new BRepCheck_HListOfStatus());
+   BRepCheck_ListOfStatus& lst = *aHList;
+ 
+   //  for (TopExp_Explorer exp(S,TopAbs_SHELL); exp.More(); exp.Next()) {
+--- a/src/BRepCheck/BRepCheck_Wire.cxx
++++ b/src/BRepCheck/BRepCheck_Wire.cxx
+@@ -185,17 +185,14 @@
+ 
+ void BRepCheck_Wire::InContext(const TopoDS_Shape& S)
+ {
+-  Handle(BRepCheck_HListOfStatus) aHList;
+-  {
+-    Standard_Mutex::Sentry aLock(myMutex.get());
+-    if (myMap.IsBound(S))
+-    {
+-      return;
+-    }
+-
+-    Handle(BRepCheck_HListOfStatus) aNewList = new BRepCheck_HListOfStatus();
+-    aHList                                   = *myMap.Bound(S, aNewList);
++  // Two faces can use this wire, and share the result of Closed().
++  Standard_Mutex::Sentry aLock(myMutex.get());
++  if (myMap.IsBound(S))
++  {
++    return;
+   }
++
++  Handle(BRepCheck_HListOfStatus) aHList = *myMap.Bound(S, new BRepCheck_HListOfStatus());
+   BRepCheck_ListOfStatus& lst = *aHList;
+ 
+   // check if my wire is in <S>
+--- a/src/Geom/Geom_BSplineCurve.hxx
++++ b/src/Geom/Geom_BSplineCurve.hxx
+@@ -31,6 +31,8 @@
+ #include <TColgp_Array1OfPnt.hxx>
+ #include <TColStd_Array1OfReal.hxx>
+ #include <TColStd_Array1OfInteger.hxx>
++
++#include <atomic>
+ class gp_Pnt;
+ class gp_Vec;
+ class gp_Trsf;
+@@ -848,7 +850,7 @@
+   Handle(TColStd_HArray1OfReal)    knots;
+   Handle(TColStd_HArray1OfInteger) mults;
+   Standard_Real                    maxderivinv;
+-  Standard_Boolean                 maxderivinvok;
++  std::atomic<Standard_Boolean>    maxderivinvok;
+ };
+ 
+ #endif // _Geom_BSplineCurve_HeaderFile
+--- a/src/Geom/Geom_BSplineCurve_1.cxx
++++ b/src/Geom/Geom_BSplineCurve_1.cxx
+@@ -26,6 +26,8 @@
+ #include <Standard_DomainError.hxx>
+ #include <Standard_OutOfRange.hxx>
+ #include <Standard_RangeError.hxx>
++
++#include <mutex>
+ 
+ #define POLES (poles->Array1())
+ #define KNOTS (knots->Array1())
+@@ -703,8 +705,15 @@
+ 
+ void Geom_BSplineCurve::Resolution(const Standard_Real Tolerance3D, Standard_Real& UTolerance)
+ {
++  // Several threads can evaluate one curve or surface, so only one of them fills the cache.
++  std::unique_lock<std::mutex> aLock;
+   if (!maxderivinvok)
+   {
++    static std::mutex THE_CACHE_MUTEX;
++    aLock = std::unique_lock<std::mutex>(THE_CACHE_MUTEX);
++  }
++  if (!maxderivinvok)
++  {
+     if (periodic)
+     {
+       Standard_Integer NbKnots, NbPoles;
+--- a/src/Geom/Geom_BSplineSurface.hxx
++++ b/src/Geom/Geom_BSplineSurface.hxx
+@@ -34,6 +34,8 @@
+ #include <TColStd_Array1OfInteger.hxx>
+ #include <TColStd_Array2OfReal.hxx>
+ #include <TColgp_Array1OfPnt.hxx>
++
++#include <atomic>
+ class gp_Pnt;
+ class gp_Vec;
+ class Geom_Curve;
+@@ -1343,7 +1345,7 @@
+   Handle(TColStd_HArray1OfInteger) vmults;
+   Standard_Real                    umaxderivinv;
+   Standard_Real                    vmaxderivinv;
+-  Standard_Boolean                 maxderivinvok;
++  std::atomic<Standard_Boolean>    maxderivinvok;
+ };
+ 
+ #endif // _Geom_BSplineSurface_HeaderFile
+--- a/src/Geom/Geom_BSplineSurface_1.cxx
++++ b/src/Geom/Geom_BSplineSurface_1.cxx
+@@ -42,6 +42,8 @@
+ #include <Standard_OutOfRange.hxx>
+ #include <Standard_RangeError.hxx>
+ #include <TColgp_Array1OfXYZ.hxx>
++
++#include <mutex>
+ 
+ #define POLES (poles->Array2())
+ #define WEIGHTS (weights->Array2())
+@@ -2202,8 +2204,15 @@
+                                      Standard_Real&      UTolerance,
+                                      Standard_Real&      VTolerance)
+ {
++  // Several threads can evaluate one curve or surface, so only one of them fills the cache.
++  std::unique_lock<std::mutex> aLock;
+   if (!maxderivinvok)
+   {
++    static std::mutex THE_CACHE_MUTEX;
++    aLock = std::unique_lock<std::mutex>(THE_CACHE_MUTEX);
++  }
++  if (!maxderivinvok)
++  {
+     BSplSLib::Resolution(poles->Array2(),
+                          &weights->Array2(),
+                          uknots->Array1(),
+--- a/src/Geom/Geom_BezierCurve.cxx
++++ b/src/Geom/Geom_BezierCurve.cxx
+@@ -41,6 +41,8 @@
+ #include <Standard_RangeError.hxx>
+ #include <Standard_Type.hxx>
+ #include <TColStd_Array1OfInteger.hxx>
++
++#include <mutex>
+ 
+ IMPLEMENT_STANDARD_RTTIEXT(Geom_BezierCurve, Geom_BoundedCurve)
+ 
+@@ -662,8 +664,15 @@
+ 
+ void Geom_BezierCurve::Resolution(const Standard_Real Tolerance3D, Standard_Real& UTolerance)
+ {
++  // Several threads can evaluate one curve or surface, so only one of them fills the cache.
++  std::unique_lock<std::mutex> aLock;
+   if (!maxderivinvok)
+   {
++    static std::mutex THE_CACHE_MUTEX;
++    aLock = std::unique_lock<std::mutex>(THE_CACHE_MUTEX);
++  }
++  if (!maxderivinvok)
++  {
+     TColStd_Array1OfReal bidflatknots(BSplCLib::FlatBezierKnots(Degree()), 1, 2 * (Degree() + 1));
+ 
+     if (IsRational())
+--- a/src/Geom/Geom_BezierCurve.hxx
++++ b/src/Geom/Geom_BezierCurve.hxx
+@@ -26,6 +26,8 @@
+ #include <TColgp_Array1OfPnt.hxx>
+ #include <GeomAbs_Shape.hxx>
+ #include <BSplCLib.hxx>
++
++#include <atomic>
+ 
+ class gp_Pnt;
+ class gp_Vec;
+@@ -349,7 +351,7 @@
+   Handle(TColgp_HArray1OfPnt)   poles;
+   Handle(TColStd_HArray1OfReal) weights;
+   Standard_Real                 maxderivinv;
+-  Standard_Boolean              maxderivinvok;
++  std::atomic<Standard_Boolean> maxderivinvok;
+ };
+ 
+ #endif // _Geom_BezierCurve_HeaderFile
+--- a/src/Geom/Geom_BezierSurface.cxx
++++ b/src/Geom/Geom_BezierSurface.cxx
+@@ -44,6 +44,8 @@
+ #include <Standard_RangeError.hxx>
+ #include <Standard_Type.hxx>
+ #include <TColStd_Array1OfInteger.hxx>
++
++#include <mutex>
+ 
+ IMPLEMENT_STANDARD_RTTIEXT(Geom_BezierSurface, Geom_BoundedSurface)
+ 
+@@ -1987,8 +1989,15 @@
+                                     Standard_Real&      UTolerance,
+                                     Standard_Real&      VTolerance)
+ {
++  // Several threads can evaluate one curve or surface, so only one of them fills the cache.
++  std::unique_lock<std::mutex> aLock;
+   if (!maxderivinvok)
+   {
++    static std::mutex THE_CACHE_MUTEX;
++    aLock = std::unique_lock<std::mutex>(THE_CACHE_MUTEX);
++  }
++  if (!maxderivinvok)
++  {
+     TColStd_Array1OfReal biduknots(1, 2);
+     biduknots(1) = 0.;
+     biduknots(2) = 1.;
+--- a/src/Geom/Geom_BezierSurface.hxx
++++ b/src/Geom/Geom_BezierSurface.hxx
+@@ -30,6 +30,8 @@
+ #include <TColStd_Array1OfReal.hxx>
+ #include <GeomAbs_Shape.hxx>
+ #include <BSplSLib.hxx>
++
++#include <atomic>
+ 
+ class gp_Pnt;
+ class gp_Vec;
+@@ -643,7 +645,7 @@
+   Handle(TColStd_HArray2OfReal) weights;
+   Standard_Real                 umaxderivinv;
+   Standard_Real                 vmaxderivinv;
+-  Standard_Boolean              maxderivinvok;
++  std::atomic<Standard_Boolean> maxderivinvok;
+ };
+ 
+ #endif // _Geom_BezierSurface_HeaderFile
+--- a/src/Geom2d/Geom2d_BSplineCurve.hxx
++++ b/src/Geom2d/Geom2d_BSplineCurve.hxx
+@@ -31,6 +31,8 @@
+ #include <TColgp_Array1OfPnt2d.hxx>
+ #include <TColStd_Array1OfReal.hxx>
+ #include <TColStd_Array1OfInteger.hxx>
++
++#include <atomic>
+ class gp_Pnt2d;
+ class gp_Vec2d;
+ class gp_Trsf2d;
+@@ -880,7 +882,7 @@
+   Handle(TColStd_HArray1OfReal)    knots;
+   Handle(TColStd_HArray1OfInteger) mults;
+   Standard_Real                    maxderivinv;
+-  Standard_Boolean                 maxderivinvok;
++  std::atomic<Standard_Boolean>    maxderivinvok;
+ };
+ 
+ #endif // _Geom2d_BSplineCurve_HeaderFile
+--- a/src/Geom2d/Geom2d_BSplineCurve_1.cxx
++++ b/src/Geom2d/Geom2d_BSplineCurve_1.cxx
+@@ -26,6 +26,8 @@
+ #include <Standard_DomainError.hxx>
+ #include <Standard_OutOfRange.hxx>
+ #include <Standard_RangeError.hxx>
++
++#include <mutex>
+ 
+ #define POLES (poles->Array1())
+ #define KNOTS (knots->Array1())
+@@ -702,8 +704,15 @@
+ 
+ void Geom2d_BSplineCurve::Resolution(const Standard_Real ToleranceUV, Standard_Real& UTolerance)
+ {
++  // Several threads can evaluate one curve or surface, so only one of them fills the cache.
++  std::unique_lock<std::mutex> aLock;
+   if (!maxderivinvok)
+   {
++    static std::mutex THE_CACHE_MUTEX;
++    aLock = std::unique_lock<std::mutex>(THE_CACHE_MUTEX);
++  }
++  if (!maxderivinvok)
++  {
+     if (periodic)
+     {
+       Standard_Integer NbKnots, NbPoles;
+--- a/src/Geom2d/Geom2d_BezierCurve.cxx
++++ b/src/Geom2d/Geom2d_BezierCurve.cxx
+@@ -40,6 +40,8 @@
+ #include <Standard_Type.hxx>
+ #include <TColStd_Array1OfInteger.hxx>
+ #include <TColStd_Array1OfReal.hxx>
++
++#include <mutex>
+ 
+ IMPLEMENT_STANDARD_RTTIEXT(Geom2d_BezierCurve, Geom2d_BoundedCurve)
+ 
+@@ -630,8 +632,15 @@
+ 
+ void Geom2d_BezierCurve::Resolution(const Standard_Real ToleranceUV, Standard_Real& UTolerance)
+ {
++  // Several threads can evaluate one curve or surface, so only one of them fills the cache.
++  std::unique_lock<std::mutex> aLock;
+   if (!maxderivinvok)
+   {
++    static std::mutex THE_CACHE_MUTEX;
++    aLock = std::unique_lock<std::mutex>(THE_CACHE_MUTEX);
++  }
++  if (!maxderivinvok)
++  {
+     TColStd_Array1OfReal bidflatknots(1, 2 * (Degree() + 1));
+     for (Standard_Integer i = 1; i <= Degree() + 1; i++)
+     {
+--- a/src/Geom2d/Geom2d_BezierCurve.hxx
++++ b/src/Geom2d/Geom2d_BezierCurve.hxx
+@@ -26,6 +26,8 @@
+ #include <TColgp_Array1OfPnt2d.hxx>
+ #include <GeomAbs_Shape.hxx>
+ #include <BSplCLib.hxx>
++
++#include <atomic>
+ 
+ class gp_Pnt2d;
+ class gp_Vec2d;
+@@ -331,7 +333,7 @@
+   Handle(TColgp_HArray1OfPnt2d) poles;
+   Handle(TColStd_HArray1OfReal) weights;
+   Standard_Real                 maxderivinv;
+-  Standard_Boolean              maxderivinvok;
++  std::atomic<Standard_Boolean> maxderivinvok;
+ };
+ 
+ #endif // _Geom2d_BezierCurve_HeaderFile
+--- a/src/TopoDS/TopoDS_TShape.hxx
++++ b/src/TopoDS/TopoDS_TShape.hxx
+@@ -21,6 +21,11 @@
+ #include <TopAbs_ShapeEnum.hxx>
+ #include <TopoDS_ListOfShape.hxx>
+ 
++#include <atomic>
++
++//! Tells OCEx that this toolkit has its corrections to parallel booleans and shape checks.
++#define OCEX_OCCT_PARALLEL 1
++
+ // resolve name collisions with X11 headers
+ #ifdef Convex
+   #undef Convex
+@@ -56,19 +61,19 @@
+ 
+ public:
+   //! Returns the free flag.
+-  Standard_Boolean Free() const { return ((myFlags & TopoDS_TShape_Flags_Free) != 0); }
++  Standard_Boolean Free() const { return ((myFlags.load(std::memory_order_relaxed) & TopoDS_TShape_Flags_Free) != 0); }
+ 
+   //! Sets the free flag.
+   void Free(Standard_Boolean theIsFree) { setFlag(TopoDS_TShape_Flags_Free, theIsFree); }
+ 
+   //! Returns the locked flag.
+-  Standard_Boolean Locked() const { return ((myFlags & TopoDS_TShape_Flags_Locked) != 0); }
++  Standard_Boolean Locked() const { return ((myFlags.load(std::memory_order_relaxed) & TopoDS_TShape_Flags_Locked) != 0); }
+ 
+   //! Sets the locked flag.
+   void Locked(Standard_Boolean theIsLocked) { setFlag(TopoDS_TShape_Flags_Locked, theIsLocked); }
+ 
+   //! Returns the modification flag.
+-  Standard_Boolean Modified() const { return ((myFlags & TopoDS_TShape_Flags_Modified) != 0); }
++  Standard_Boolean Modified() const { return ((myFlags.load(std::memory_order_relaxed) & TopoDS_TShape_Flags_Modified) != 0); }
+ 
+   //! Sets the modification flag.
+   void Modified(Standard_Boolean theIsModified)
+@@ -83,7 +88,7 @@
+   }
+ 
+   //! Returns the checked flag.
+-  Standard_Boolean Checked() const { return ((myFlags & TopoDS_TShape_Flags_Checked) != 0); }
++  Standard_Boolean Checked() const { return ((myFlags.load(std::memory_order_relaxed) & TopoDS_TShape_Flags_Checked) != 0); }
+ 
+   //! Sets the checked flag.
+   void Checked(Standard_Boolean theIsChecked)
+@@ -92,7 +97,7 @@
+   }
+ 
+   //! Returns the orientability flag.
+-  Standard_Boolean Orientable() const { return ((myFlags & TopoDS_TShape_Flags_Orientable) != 0); }
++  Standard_Boolean Orientable() const { return ((myFlags.load(std::memory_order_relaxed) & TopoDS_TShape_Flags_Orientable) != 0); }
+ 
+   //! Sets the orientability flag.
+   void Orientable(Standard_Boolean theIsOrientable)
+@@ -101,13 +106,13 @@
+   }
+ 
+   //! Returns the closedness flag.
+-  Standard_Boolean Closed() const { return ((myFlags & TopoDS_TShape_Flags_Closed) != 0); }
++  Standard_Boolean Closed() const { return ((myFlags.load(std::memory_order_relaxed) & TopoDS_TShape_Flags_Closed) != 0); }
+ 
+   //! Sets the closedness flag.
+   void Closed(Standard_Boolean theIsClosed) { setFlag(TopoDS_TShape_Flags_Closed, theIsClosed); }
+ 
+   //! Returns the infinity flag.
+-  Standard_Boolean Infinite() const { return ((myFlags & TopoDS_TShape_Flags_Infinite) != 0); }
++  Standard_Boolean Infinite() const { return ((myFlags.load(std::memory_order_relaxed) & TopoDS_TShape_Flags_Infinite) != 0); }
+ 
+   //! Sets the infinity flag.
+   void Infinite(Standard_Boolean theIsInfinite)
+@@ -116,7 +121,7 @@
+   }
+ 
+   //! Returns the convexness flag.
+-  Standard_Boolean Convex() const { return ((myFlags & TopoDS_TShape_Flags_Convex) != 0); }
++  Standard_Boolean Convex() const { return ((myFlags.load(std::memory_order_relaxed) & TopoDS_TShape_Flags_Convex) != 0); }
+ 
+   //! Sets the convexness flag.
+   void Convex(Standard_Boolean theIsConvex) { setFlag(TopoDS_TShape_Flags_Convex, theIsConvex); }
+@@ -173,15 +178,18 @@
+   //! Set bit flag.
+   void setFlag(TopoDS_TShape_Flags theFlag, Standard_Boolean theIsOn)
+   {
++    // Reading or using a shape sets some flags again, also from several threads.
++    if (((myFlags.load(std::memory_order_relaxed) & theFlag) != 0) == theIsOn)
++      return;
+     if (theIsOn)
+-      myFlags |= (Standard_Integer)theFlag;
++      myFlags.fetch_or((Standard_Integer)theFlag, std::memory_order_relaxed);
+     else
+-      myFlags &= ~(Standard_Integer)theFlag;
++      myFlags.fetch_and(~(Standard_Integer)theFlag, std::memory_order_relaxed);
+   }
+ 
+ private:
+-  TopoDS_ListOfShape myShapes;
+-  Standard_Integer   myFlags;
++  TopoDS_ListOfShape            myShapes;
++  std::atomic<Standard_Integer> myFlags;
+ };
+ 
+ DEFINE_STANDARD_HANDLE(TopoDS_TShape, Standard_Transient)
