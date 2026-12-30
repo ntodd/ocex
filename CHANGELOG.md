@@ -4,6 +4,8 @@
 
 - `OCEx.swept_volume/2` constructs the volume occupied by a solid during
   straight translation, including the space between its endpoint poses.
+- `compound/1`, `cut_many/2` and `fuse_many/2` no longer change an empty shape
+  passed to them. The shape's `to_brep/1` output used to differ afterward.
 
 ## 0.5.0
 
