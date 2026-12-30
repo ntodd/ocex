@@ -70,6 +70,7 @@
 #include <TColgp_HArray1OfPnt.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_DataMapOfShapeShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_MapOfOrientedShape.hxx>
 #include <TopoDS.hxx>
@@ -222,8 +223,26 @@ Term resource(ErlNifEnv *env, const TopoDS_Shape &value, std::shared_ptr<const i
   enif_release_resource(storage);
   return result;
 }
+TopoDS_Shape copy_structure(const TopoDS_Shape &value, TopTools_DataMapOfShapeShape &copies) {
+  // A member used several times stays one member. Place each use afterward.
+  const auto source = value.Located(TopLoc_Location()).Oriented(TopAbs_FORWARD);
+  if (!copies.IsBound(source)) {
+    BRep_Builder builder;
+    auto result = source.EmptyCopied();
+    for (TopoDS_Iterator it(source); it.More(); it.Next())
+      builder.Add(result, copy_structure(it.Value(), copies));
+    copies.Bind(source, result);
+  }
+  return copies.Find(source).Located(value.Location()).Oriented(value.Orientation());
+}
 TopoDS_Shape copy(const TopoDS_Shape &value) {
-  return BRepBuilderAPI_Copy(value, true, false).Shape();
+  auto result = BRepBuilderAPI_Copy(value, true, false).Shape();
+  // OCCT returns a shape without geometry, such as an empty compound, as it
+  // is. Adding that to another shape would clear a flag on the caller's own.
+  if (!result.IsPartner(value))
+    return result;
+  TopTools_DataMapOfShapeShape copies;
+  return copy_structure(value, copies);
 }
 const char *type_name(TopAbs_ShapeEnum type) {
   switch (type) {
