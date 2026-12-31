@@ -33,6 +33,12 @@ only 6 to 12%.
 
 ### Fixes
 
+- Calls that crashed the VM inside OCCT return a tagged error (#15). It happened when
+  tapering the side of a pointed cone, in offsets, shells and thickened faces with
+  `join: :intersection`, with fillets and chamfers that are large for the body, and when
+  reading a solid with several outer shells. The installer patches OCCT for this, so run
+  it again.
+- Offsets and shells of bodies with coinciding edges no longer take cubic time.
 - Shutting down the VM during a native call no longer crashes it (OTP 26 and later).
 - Measurements include the small gap when an edge stops short of its vertex, so they no
   longer depend on where the gap is.

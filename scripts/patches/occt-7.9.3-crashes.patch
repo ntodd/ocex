@@ -1,0 +1,424 @@
+--- a/src/BRepCheck/BRepCheck_Solid.cxx
++++ b/src/BRepCheck/BRepCheck_Solid.cxx
+@@ -134,6 +134,9 @@
+       if (!BRep_Tool::Degenerated(aE))
+       {
+         Handle(Geom_Curve) aC3D = BRep_Tool::Curve(aE, aT1, aT2);
++        // The check of the edge reports the missing curve.
++        if (aC3D.IsNull())
++          continue;
+         aT                      = (1. - aPAR_T) * aT1 + aPAR_T * aT2;
+         myPnt                   = aC3D->Value(aT);
+         myPntTol                = BRep_Tool::Tolerance(aE);
+@@ -296,11 +299,10 @@
+     if (!bIsHole)
+     {
+       ++aNbVTS1;
+-      if (aNbVTS1 > 1)
++      if (aNbVTS1 == 2)
+       {
+-        // Too many growths
++        // Too many growths. The loop goes on, because the check below needs every tool.
+         BRepCheck::Add(aLST, BRepCheck_EnclosedRegion);
+-        break;
+       }
+     }
+   }
+--- a/src/BRepOffset/BRepOffset_Inter2d.cxx
++++ b/src/BRepOffset/BRepOffset_Inter2d.cxx
+@@ -230,6 +230,9 @@
+ 
+   Standard_Integer aNbEdges = theSeqEdges.Length();
+   theSeqEdges.Clear();
++  // None of the edges lies in the face, or they are closed on a face that isn't.
++  if (aFirstEdge.IsNull())
++    return;
+   theSeqEdges.Append(aFirstEdge);
+   TopoDS_Edge anEdge = aFirstEdge;
+   for (;;)
+@@ -1873,6 +1876,9 @@
+       }
+       if (DoInter)
+       {
++        // Without an edge in this face there is nothing to intersect.
++        if (NE1seq.IsEmpty() || NE2seq.IsEmpty())
++          return Standard_False;
+         //------------------------------------
+         // NE1,NE2 can be a compound of Edges.
+         //------------------------------------
+--- a/src/BRepOffset/BRepOffset_MakeOffset.cxx
++++ b/src/BRepOffset/BRepOffset_MakeOffset.cxx
+@@ -3462,6 +3462,11 @@
+           NewFace = BRepLib_MakeFace(theSurf, theWire);
+         }
+       }
++      if (NewFace.IsNull())
++      {
++        myError = BRepOffset_UnknownError;
++        return;
++      }
+       if (!IsPlanar)
+       {
+         Standard_Real   fparOE = BAcurveOE.FirstParameter();
+@@ -3569,6 +3574,11 @@
+         BRepLib::BuildCurves3d(arcWire, myTol);
+         arcWire.Closed(Standard_True);
+         TopoDS_Face arcFace = BRepLib_MakeFace(arcWire, Standard_True);
++        if (arcFace.IsNull())
++        {
++          myError = BRepOffset_UnknownError;
++          return;
++        }
+         BRepTools::Update(arcFace);
+         myWalls.Append(arcFace);
+         TopoDS_Shape       localEA2 = EA2.Oriented(TopAbs_FORWARD);
+--- a/src/BRepOffset/BRepOffset_Tool.cxx
++++ b/src/BRepOffset/BRepOffset_Tool.cxx
+@@ -1247,6 +1247,9 @@
+       for (; aPBIt.More(); aPBIt.Next())
+       {
+         const Handle(BOPDS_PaveBlock)& aPB    = aPBIt.Value();
++        // The intersection can stop before it makes the edge.
++        if (!aPB->HasEdge())
++          continue;
+         Standard_Integer               nSect  = aPB->Edge();
+         const TopoDS_Edge&             anEdge = *(TopoDS_Edge*)&pDS->Shape(nSect);
+         BB.Add(Edges, anEdge);
+@@ -1470,6 +1473,9 @@
+       for (; aPBIt.More(); aPBIt.Next())
+       {
+         const Handle(BOPDS_PaveBlock)& aPB    = aPBIt.Value();
++        // The intersection can stop before it makes the edge.
++        if (!aPB->HasEdge())
++          continue;
+         Standard_Integer               nSect  = aPB->Edge();
+         const TopoDS_Edge&             anEdge = *(TopoDS_Edge*)&pDS->Shape(nSect);
+         if (!TrueEdges.IsEmpty() && !TrueEdges.Contains(anEdge))
+--- a/src/ChFi3d/ChFi3d_Builder_2.cxx
++++ b/src/ChFi3d/ChFi3d_Builder_2.cxx
+@@ -1325,6 +1325,9 @@
+ 
+   HC.Nullify();
+ 
++  if (F.IsNull())
++    throw StdFail_NotDone("StartSol : no face to start from");
++
+   if (aCommonPoint.IsOnArc())
+   {
+     const TopoDS_Edge& anArcEdge = aCommonPoint.Arc();
+@@ -3259,6 +3262,8 @@
+           {
+             gp_Pnt2d pdeb1, pfin1;
+             gp_Vec2d vdeb1, vfin1;
++            if (pcprev1.IsNull() || pcnext1.IsNull())
++              throw Standard_Failure("adjustment by reprocessing the non-written points: no trace");
+             pcprev1->D1(prevpar1, pdeb1, vdeb1);
+             pcnext1->D1(nextpar1, pfin1, vfin1);
+             Bon1 = ChFi3d_mkbound(S1, PC1, -1, pdeb1, vdeb1, 1, pfin1, vfin1, tolapp3d, 2.e-4);
+@@ -3269,6 +3274,8 @@
+           // here the base is on 3D tangents of neighbors.
+           const Handle(Geom_Curve)& c3dprev1 = DStr.Curve(previntf1.LineIndex()).Curve();
+           const Handle(Geom_Curve)& c3dnext1 = DStr.Curve(nextintf1.LineIndex()).Curve();
++          if (c3dprev1.IsNull() || c3dnext1.IsNull())
++            throw Standard_Failure("adjustment by reprocessing the non-written points: no trace");
+           gp_Pnt                    Pdeb1, Pfin1;
+           gp_Vec                    Vdeb1, Vfin1;
+           c3dprev1->D1(prevpar1, Pdeb1, Vdeb1);
+@@ -3330,6 +3337,8 @@
+           {
+             gp_Pnt2d pdeb2, pfin2;
+             gp_Vec2d vdeb2, vfin2;
++            if (pcprev2.IsNull() || pcnext2.IsNull())
++              throw Standard_Failure("adjustment by reprocessing the non-written points: no trace");
+             pcprev2->D1(prevpar2, pdeb2, vdeb2);
+             pcnext2->D1(nextpar2, pfin2, vfin2);
+             Bon2 = ChFi3d_mkbound(S2, PC2, -1, pdeb2, vdeb2, 1, pfin2, vfin2, tolapp3d, 2.e-4);
+@@ -3340,6 +3349,8 @@
+           // here the base is on 3D tangents of neighbors.
+           const Handle(Geom_Curve)& c3dprev2 = DStr.Curve(previntf2.LineIndex()).Curve();
+           const Handle(Geom_Curve)& c3dnext2 = DStr.Curve(nextintf2.LineIndex()).Curve();
++          if (c3dprev2.IsNull() || c3dnext2.IsNull())
++            throw Standard_Failure("adjustment by reprocessing the non-written points: no trace");
+           gp_Pnt                    Pdeb2, Pfin2;
+           gp_Vec                    Vdeb2, Vfin2;
+           c3dprev2->D1(prevpar2, Pdeb2, Vdeb2);
+--- a/src/ChFi3d/ChFi3d_Builder_C1.cxx
++++ b/src/ChFi3d/ChFi3d_Builder_C1.cxx
+@@ -73,6 +73,7 @@
+ #include <Standard_ConstructionError.hxx>
+ #include <Standard_Failure.hxx>
+ #include <Standard_NotImplemented.hxx>
++#include <Standard_NullObject.hxx>
+ #include <StdFail_NotDone.hxx>
+ #include <TColStd_Array1OfReal.hxx>
+ #include <TopAbs.hxx>
+@@ -2653,6 +2654,8 @@
+     }
+     else
+     {
++      if (E2.IsNull())
++        throw Standard_NullObject("IntersectionAtEnd : no edge at the end of the last face");
+       Hc2 = BRep_Tool::CurveOnSurface(E2, Face[nbface - 1], Ubid, Ubid);
+       if (Hc2.IsNull())
+       {
+@@ -3098,6 +3101,8 @@
+         //// for periodic 3d curves ////
+         if (cad.IsPeriodic())
+         {
++          if (C2dint1.IsNull())
++            throw Standard_ConstructionError("Failed to get p-curve of edge");
+           gp_Pnt2d                      P2d = BRep_Tool::Parameters(Vtx, Face[0]);
+           Geom2dAPI_ProjectPointOnCurve Projector(P2d, C2dint1);
+           par                 = Projector.LowerDistanceParameter();
+@@ -3115,6 +3120,8 @@
+           tolex = 10 * BRep_Tool::Tolerance(edgesau);
+         if (extend)
+         {
++          if (C2dint1.IsNull() || (!Sface.IsNull() && C2dint2.IsNull()))
++            throw Standard_ConstructionError("Failed to get p-curve of edge");
+           Handle(GeomAdaptor_Surface) H1, H2;
+           H1 = new GeomAdaptor_Surface(Sfacemoins1);
+           if (Sface.IsNull())
+--- a/src/ChFi3d/ChFi3d_FilBuilder_C2.cxx
++++ b/src/ChFi3d/ChFi3d_FilBuilder_C2.cxx
+@@ -534,6 +534,13 @@
+       {
+         // Construction by filling remplissage
+         // ----------------------------
++        // The filling is bounded by the edge that both fillets end on.
++        if (!yapiv)
++        {
++          PerformMoreThreeCorner(Index, 2);
++          done = 1;
++          return;
++        }
+         Standard_Real             uPCArc1, uPCArc2;
+         gp_Pnt2d                  p2da1, p2df1, p2da2, p2df2, p2dfac1, p2dfac2;
+         gp_Vec2d                  v2dfac1, v2dfac2;
+@@ -877,10 +884,10 @@
+         {
+           break;
+         }
+-        else if (!ex.More())
+-        {
+-          throw Standard_Failure("TwoCorner : No common face to loop the contour");
+-        }
++      }
++      if (!ex.More())
++      {
++        throw Standard_Failure("TwoCorner : No common face to loop the contour");
+       }
+ #ifdef OCCT_DEBUG
+       ChFi3d_InitChron(ch); // init perf filling
+--- a/src/Draft/Draft_Modification.cxx
++++ b/src/Draft/Draft_Modification.cxx
+@@ -38,6 +38,7 @@
+ #include <Precision.hxx>
+ #include <Standard_ConstructionError.hxx>
+ #include <Standard_DomainError.hxx>
++#include <Standard_Failure.hxx>
+ #include <Standard_NoSuchObject.hxx>
+ #include <Standard_Type.hxx>
+ #include <StdFail_NotDone.hxx>
+@@ -356,6 +357,8 @@
+     BRep_Builder B;
+     B.Range(NewE, Fp, Lp);
+     C = GeomProjLib::Curve2d(TC, Fp, Lp, SB, Tol);
++    if (C.IsNull())
++      throw Standard_Failure("Draft_Modification::NewCurve2d: no projection on the face");
+   }
+ 
+   Handle(Standard_Type) typs = SB->DynamicType();
+@@ -413,6 +416,8 @@
+   }
+   //
+   Handle(Geom_Curve) aC3d = BRep_Tool::Curve(NewE, Fp, Lp);
++  if (aC3d.IsNull())
++    throw Standard_Failure("Draft_Modification::NewCurve2d: no 3D curve");
+   Tol                     = BRepTools::EvalAndUpdateTol(NewE, aC3d, C, SB, Fp, Lp);
+   return Standard_True;
+ }
+--- a/src/Draft/Draft_Modification_1.cxx
++++ b/src/Draft/Draft_Modification_1.cxx
+@@ -542,6 +542,18 @@
+     }
+   }
+ 
++  // A degenerated edge has no 3D curve, which every edge needs from here on.
++  for (Standard_Integer i = 1; i <= myEMap.Extent(); i++)
++  {
++    Standard_Real f, l;
++    if (BRep_Tool::Curve(myEMap.FindKey(i), f, l).IsNull())
++    {
++      badShape = myEMap.FindKey(i);
++      errStat  = Draft_EdgeRecomputation;
++      return Standard_False;
++    }
++  }
++
+   //  Try to add faces for free borders...
+   // JAG 09.11.95
+   for (Standard_Integer i = 1; i <= myEMap.Extent(); i++)
+@@ -572,17 +584,23 @@
+         }
+         else if (C->DynamicType() == STANDARD_TYPE(Geom_Line))
+         {
+-          gp_Ax1 axis;
++          Handle(Geom_ElementarySurface) aBasis;
+           if (S1->DynamicType() == STANDARD_TYPE(Geom_RectangularTrimmedSurface))
+           {
+-            axis = Handle(Geom_ElementarySurface)::DownCast(
+-                     Handle(Geom_RectangularTrimmedSurface)::DownCast(S1)->BasisSurface())
+-                     ->Axis();
++            aBasis = Handle(Geom_ElementarySurface)::DownCast(
++              Handle(Geom_RectangularTrimmedSurface)::DownCast(S1)->BasisSurface());
+           }
+           else
+           {
+-            axis = Handle(Geom_ElementarySurface)::DownCast(S1)->Axis();
++            aBasis = Handle(Geom_ElementarySurface)::DownCast(S1);
++          }
++          if (aBasis.IsNull())
++          {
++            badShape = EK;
++            errStat  = Draft_EdgeRecomputation;
++            break; // leave from for
+           }
++          gp_Ax1 axis = aBasis->Axis();
+           gp_Vec they(axis.Location(), C->Value(0.));
+           gp_Dir axz(axis.Direction().Crossed(they));
+           S2 = new Geom_Plane(gp_Ax3(axis.Location(), axz, axis.Direction()));
+@@ -2239,6 +2257,8 @@
+                                 Etol);
+     Einf.ChangeSecondPC()       = pcu2;
+   }
++  if (pcu1.IsNull() || pcu2.IsNull())
++    throw Standard_Failure("Draft_Modification: no projection on a face");
+ 
+   GeomAPI_ProjectPointOnSurf Projector(Pnt, S1);
+   Standard_Real              U, V;
+@@ -2294,6 +2314,8 @@
+   appr.Perform(MaxSeg, 10, GeomAbs_C1, Standard_False, Standard_False);
+   Einf.ChangeSecondPC() = appr.Curve2d();
+   Einf.ChangeGeometry() = appr.Curve3d();
++  if (Einf.SecondPC().IsNull() || Einf.Geometry().IsNull())
++    throw Standard_Failure("Draft_Modification: the new edge can't be approximated");
+   Einf.SetNewGeometry(Standard_True);
+ 
+   if (sign == -1)
+--- a/src/Extrema/Extrema_GExtPC.gxx
++++ b/src/Extrema/Extrema_GExtPC.gxx
+@@ -16,6 +16,7 @@
+ 
+ // Modified by cma, Fri Dec 10 18:11:56 1993
+ 
++#include <cmath>
+ #include Extrema_EPC_hxx
+ #include ThePOnC_hxx
+ #include TheSequenceOfPOnC_hxx
+@@ -45,6 +46,13 @@
+   Standard_Real U;
+   mysample = 17;
+   constexpr Standard_Real t3d = Precision::Confusion();
++  // The guide of a blend can run from minus to plus infinity. The search for the knots
++  // between them finds none, so use the ends of the spline.
++  if (type == GeomAbs_BSplineCurve)
++  {
++    if (std::isinf(myuinf)) myuinf = TheCurveTool::BSpline(*((TheCurve*)myC))->FirstParameter();
++    if (std::isinf(myusup)) myusup = TheCurveTool::BSpline(*((TheCurve*)myC))->LastParameter();
++  }
+   if (Precision::IsInfinite(myuinf)) mydist1 = RealLast();
+   else {
+     Pf = TheCurveTool::Value(*((TheCurve*)myC), myuinf);
+--- a/src/GeomLib/GeomLib.cxx
++++ b/src/GeomLib/GeomLib.cxx
+@@ -1031,7 +1031,8 @@
+   gp_Pnt Point;
+ 
+   // Gestion des positionnements gauche / droite
+-  if ((DebutFin[0] != FirstParam) || (DebutFin[1] != LastParam))
++  // An unbounded range is still the same after BuildCurve3d extends it to force this.
++  if (TrimCurve.IsNull() || (DebutFin[0] != FirstParam) || (DebutFin[1] != LastParam))
+   {
+     TrimCurve  = CurveOnSurface.Trim(DebutFin[0], DebutFin[1], Precision::PConfusion());
+     FirstParam = DebutFin[0];
+--- a/src/GeomPlate/GeomPlate_BuildPlateSurface.cxx
++++ b/src/GeomPlate/GeomPlate_BuildPlateSurface.cxx
+@@ -527,7 +527,14 @@
+       }
+       myLinCont->ChangeValue(i)->SetCurve2dOnSurf(Curve2d);
+     }
+-  if (!Ok)
++  if (!Ok && myGeomPlateSurface.IsNull())
++  {
++    // The initial surface is a plane or came from the caller, so there is no plate to try.
++    for (Standard_Integer i = 1; i <= NTLinCont; i++)
++      if (myLinCont->Value(i)->Curve2dOnSurf().IsNull())
++        myLinCont->ChangeValue(i)->SetCurve2dOnSurf(ProjectCurve(myLinCont->Value(i)->Curve3d()));
++  }
++  else if (!Ok)
+   {
+     GeomPlate_MakeApprox App(myGeomPlateSurface, myTol3d, 1, 3, 15 * myTol3d, -1, GeomAbs_C0, 1.3);
+     mySurfInit = App.Surface();
+@@ -549,7 +556,7 @@
+       }
+       myLinCont->ChangeValue(i)->SetCurve2dOnSurf(Curve2d);
+     }
+-    if (!Ok)
++    if (!Ok && !myPlanarSurfInit.IsNull())
+     {
+       mySurfInit = myPlanarSurfInit;
+ 
+@@ -1109,7 +1116,8 @@
+ //---------------------------------------------------------
+ Standard_Boolean GeomPlate_BuildPlateSurface::IsDone() const
+ {
+-  return myPlate.IsDone();
++  // Perform can return before it builds a surface.
++  return myPlate.IsDone() && !myGeomPlateSurface.IsNull();
+ }
+ 
+ //---------------------------------------------------------
+--- a/src/TopOpeBRepBuild/TopOpeBRepBuild_Merge.cxx
++++ b/src/TopOpeBRepBuild/TopOpeBRepBuild_Merge.cxx
+@@ -21,6 +21,7 @@
+ #include <TopExp.hxx>
+ #include <TopoDS.hxx>
+ #include <TopoDS_Shape.hxx>
++#include <Standard_NullObject.hxx>
+ #include <TopOpeBRepBuild_define.hxx>
+ #include <TopOpeBRepBuild_EdgeBuilder.hxx>
+ #include <TopOpeBRepBuild_FaceBuilder.hxx>
+@@ -128,17 +129,14 @@
+ static void CorrectUnclosedWire(TopoDS_Shape& aWire)
+ {
+   //  std::cout << "-------CorrectUnclosedWire" << std::endl;
+-  BRep_Builder    BB;
+-  TopoDS_Iterator tdi(aWire, Standard_False, Standard_False);
+-  for (; tdi.More(); tdi.Next())
++  BRep_Builder BB;
++  for (TopoDS_Iterator tdi(aWire, Standard_False, Standard_False); tdi.More();)
+   {
+-    const TopoDS_Shape& ed  = tdi.Value();
+-    Standard_Integer    nbv = ed.NbChildren();
+-    if (nbv <= 1)
+-    {
+-      //      std::cout << "Remove bad edge" << std::endl;
++    const TopoDS_Shape ed = tdi.Value();
++    // Move past the edge before Remove frees the node of the list it is in.
++    tdi.Next();
++    if (ed.NbChildren() <= 1)
+       BB.Remove(aWire, ed);
+-    }
+   }
+ 
+   TopTools_IndexedDataMapOfShapeListOfShape VElists;
+@@ -517,6 +515,8 @@
+     for (EDBU.InitVertex(); EDBU.MoreVertex(); EDBU.NextVertex())
+     {
+       TopoDS_Shape       V    = EDBU.Vertex();
++      if (V.IsNull())
++        throw Standard_NullObject("TopOpeBRepBuild_Builder::MakeEdges() - no vertex");
+       TopAbs_Orientation Vori = V.Orientation();
+ 
+       Standard_Boolean hassd = myDataStructure->HasSameDomain(V);

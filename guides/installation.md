@@ -37,7 +37,7 @@ export OpenCASCADE_DIR="$HOME/.local/occt-7.9.3/lib/cmake/opencascade"
 
 The script downloads tag `V7_9_3` from the official OCCT repository and verifies
 SHA-256 `5ecf094ec6b12d5413dfb851d8c3590c354058aee556e32e408bdfbf8c357d57`
-before compiling. It applies the bundled allocator, threading and performance patches
+before compiling. It applies the bundled allocator, threading, performance and crash patches
 described in [the patch notes](https://github.com/ntodd/ocex/blob/main/scripts/patches/README.md)
 and checks allocation alignment against the installed library. It builds the required toolkits and their dependencies as shared
 libraries with OCCT range/exception checks enabled (`BUILD_RELEASE_DISABLE_EXCEPTIONS=OFF`), with drawing tools and external graphics integrations disabled. No
@@ -47,7 +47,8 @@ set `OCEX_BUILD_JOBS=2` on a memory-constrained machine. Allow several minutes.
 ### Update an existing installation
 
 OCEx still compiles against an OCCT 7.9.3 installation made with an earlier OCEx, but
-runs slower on it and doesn't use threads. Rebuild the toolkit, then rebuild OCEx in
+runs slower on it, doesn't use threads, and still has the crashes that this version's
+patches correct. Rebuild the toolkit, then rebuild OCEx in
 each project:
 
 ```sh

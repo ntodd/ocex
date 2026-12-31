@@ -339,6 +339,87 @@
    //
    aGRTS = Handle(Geom_RectangularTrimmedSurface)::DownCast(aS);
    aGOFS = Handle(Geom_OffsetSurface)::DownCast(aS);
+--- a/src/BRepAlgo/BRepAlgo_Loop.cxx
++++ b/src/BRepAlgo/BRepAlgo_Loop.cxx
+@@ -37,10 +37,15 @@
+ #include <TopoDS_Wire.hxx>
+ #include <TopTools_DataMapIteratorOfDataMapOfShapeShape.hxx>
+ #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
++#include <TopTools_MapOfOrientedShape.hxx>
+ #include <TopTools_MapOfShape.hxx>
+ #include <TopTools_SequenceOfShape.hxx>
+ 
++#include <algorithm>
++#include <cmath>
+ #include <stdio.h>
++#include <utility>
++#include <vector>
+ // #define OCCT_DEBUG_ALGO
+ // #define DRAW
+ #ifdef DRAW
+@@ -82,40 +87,33 @@
+ static void Bubble(const TopoDS_Edge& E, TopTools_SequenceOfShape& Seq)
+ {
+   // Remove duplicates
+-  for (Standard_Integer i = 1; i < Seq.Length(); i++)
+-    for (Standard_Integer j = i + 1; j <= Seq.Length(); j++)
+-      if (Seq(i) == Seq(j))
+-      {
+-        Seq.Remove(j);
+-        j--;
+-      }
+-
+-  Standard_Boolean Invert   = Standard_True;
+-  Standard_Integer NbPoints = Seq.Length();
+-  Standard_Real    U1, U2;
+-  TopoDS_Vertex    V1, V2;
++  TopTools_MapOfOrientedShape                         aSeen;
++  std::vector<std::pair<Standard_Real, TopoDS_Shape>> aVertices;
++  for (TopTools_SequenceOfShape::Iterator it(Seq); it.More(); it.Next())
++    if (aSeen.Add(it.Value()))
++      aVertices.emplace_back(0., it.Value());
+ 
+-  while (Invert)
++  // A single vertex can be off the edge, and then it has no parameter to read.
++  if (aVertices.size() > 1)
+   {
+-    Invert = Standard_False;
+-    for (Standard_Integer i = 1; i < NbPoints; i++)
++    for (auto& aV : aVertices)
++      aV.first = BRep_Tool::Parameter(TopoDS::Vertex(aV.second.Oriented(TopAbs_INTERNAL)), E);
++    // No vertex moves past one whose parameter is not a number.
++    for (auto aFrom = aVertices.begin(); aFrom != aVertices.end();)
+     {
+-      TopoDS_Shape aLocalV = Seq.Value(i).Oriented(TopAbs_INTERNAL);
+-      V1                   = TopoDS::Vertex(aLocalV);
+-      aLocalV              = Seq.Value(i + 1).Oriented(TopAbs_INTERNAL);
+-      V2                   = TopoDS::Vertex(aLocalV);
+-      //      V1 = TopoDS::Vertex(Seq.Value(i)  .Oriented(TopAbs_INTERNAL));
+-      //      V2 = TopoDS::Vertex(Seq.Value(i+1).Oriented(TopAbs_INTERNAL));
+-
+-      U1 = BRep_Tool::Parameter(V1, E);
+-      U2 = BRep_Tool::Parameter(V2, E);
+-      if (U2 < U1)
+-      {
+-        Seq.Exchange(i, i + 1);
+-        Invert = Standard_True;
+-      }
++      auto aTo = std::find_if(aFrom, aVertices.end(), [](const auto& theV) {
++        return std::isnan(theV.first);
++      });
++      std::stable_sort(aFrom, aTo, [](const auto& theA, const auto& theB) {
++        return theA.first < theB.first;
++      });
++      aFrom = aTo == aVertices.end() ? aTo : aTo + 1;
+     }
+   }
++
++  Seq.Clear();
++  for (const auto& aV : aVertices)
++    Seq.Append(aV.second);
+ }
+ 
+ //=================================================================================================
 --- a/src/BRepCheck/BRepCheck_Analyzer.cxx
 +++ b/src/BRepCheck/BRepCheck_Analyzer.cxx
 @@ -37,6 +37,10 @@
@@ -1335,6 +1416,134 @@
    BRepClass3d_BndBoxTree     myTree;
    TopTools_IndexedMapOfShape myMapEV;
  };
+--- a/src/BRepOffset/BRepOffset_Inter2d.cxx
++++ b/src/BRepOffset/BRepOffset_Inter2d.cxx
+@@ -625,40 +625,40 @@
+     gp_Pnt                             P1, P2;
+     Standard_Boolean                   Purge = Standard_True;
+ 
+-    while (Purge)
++    // A removal leaves both iterators on the next vertex, and the ones before it are
++    // already checked. Starting over each time took cubic time.
++    for (i = 1, it1LV1.Initialize(LV1), it1LV2.Initialize(LV2); it1LV1.More();)
+     {
+-      i     = 1;
+       Purge = Standard_False;
+-      for (it1LV1.Initialize(LV1), it1LV2.Initialize(LV2); it1LV1.More();
+-           it1LV1.Next(), it1LV2.Next())
++      j     = 1;
++      it2LV1.Initialize(LV1);
++      while (j < i)
+       {
+-        j = 1;
+-        it2LV1.Initialize(LV1);
+-        while (j < i)
++        P1 = BRep_Tool::Pnt(TopoDS::Vertex(it1LV1.Value()));
++        P2 = BRep_Tool::Pnt(TopoDS::Vertex(it2LV1.Value()));
++        //  Modified by skv - Thu Jan 22 18:19:04 2004 OCC4455 Begin
++        //           if (P1.IsEqual(P2,10*Tol)) {
++        Standard_Real aTol;
++
++        aTol = Max(BRep_Tool::Tolerance(TopoDS::Vertex(it1LV1.Value())),
++                   BRep_Tool::Tolerance(TopoDS::Vertex(it2LV1.Value())));
++        if (P1.IsEqual(P2, aTol))
+         {
+-          P1 = BRep_Tool::Pnt(TopoDS::Vertex(it1LV1.Value()));
+-          P2 = BRep_Tool::Pnt(TopoDS::Vertex(it2LV1.Value()));
+-          //  Modified by skv - Thu Jan 22 18:19:04 2004 OCC4455 Begin
+-          //           if (P1.IsEqual(P2,10*Tol)) {
+-          Standard_Real aTol;
+-
+-          aTol = Max(BRep_Tool::Tolerance(TopoDS::Vertex(it1LV1.Value())),
+-                     BRep_Tool::Tolerance(TopoDS::Vertex(it2LV1.Value())));
+-          if (P1.IsEqual(P2, aTol))
+-          {
+-            //  Modified by skv - Thu Jan 22 18:19:05 2004 OCC4455 End
+-            LV1.Remove(it1LV1);
+-            LV2.Remove(it1LV2);
+-            if (AffichPurge)
+-              std::cout << "Doubles removed in EdgeInter." << std::endl;
+-            Purge = Standard_True;
+-            break;
+-          }
+-          j++;
+-          it2LV1.Next();
+-        }
+-        if (Purge)
++          //  Modified by skv - Thu Jan 22 18:19:05 2004 OCC4455 End
++          LV1.Remove(it1LV1);
++          LV2.Remove(it1LV2);
++          if (AffichPurge)
++            std::cout << "Doubles removed in EdgeInter." << std::endl;
++          Purge = Standard_True;
+           break;
++        }
++        j++;
++        it2LV1.Next();
++      }
++      if (!Purge)
++      {
++        it1LV1.Next();
++        it1LV2.Next();
+         i++;
+       }
+     }
+@@ -932,33 +932,33 @@
+     gp_Pnt                             P1, P2;
+     Standard_Boolean                   Purge = Standard_True;
+ 
+-    while (Purge)
++    // A removal leaves both iterators on the next vertex, and the ones before it are
++    // already checked. Starting over each time took cubic time.
++    for (i = 1, it1LV1.Initialize(LV1), it1LV2.Initialize(LV2); it1LV1.More();)
+     {
+-      i     = 1;
+       Purge = Standard_False;
+-      for (it1LV1.Initialize(LV1), it1LV2.Initialize(LV2); it1LV1.More();
+-           it1LV1.Next(), it1LV2.Next())
++      j     = 1;
++      it2LV1.Initialize(LV1);
++      while (j < i)
+       {
+-        j = 1;
+-        it2LV1.Initialize(LV1);
+-        while (j < i)
++        P1 = BRep_Tool::Pnt(TopoDS::Vertex(it1LV1.Value()));
++        P2 = BRep_Tool::Pnt(TopoDS::Vertex(it2LV1.Value()));
++        if (P1.IsEqual(P2, Tol))
+         {
+-          P1 = BRep_Tool::Pnt(TopoDS::Vertex(it1LV1.Value()));
+-          P2 = BRep_Tool::Pnt(TopoDS::Vertex(it2LV1.Value()));
+-          if (P1.IsEqual(P2, Tol))
+-          {
+-            LV1.Remove(it1LV1);
+-            LV2.Remove(it1LV2);
+-            if (AffichPurge)
+-              std::cout << "Doubles removed in EdgeInter." << std::endl;
+-            Purge = Standard_True;
+-            break;
+-          }
+-          j++;
+-          it2LV1.Next();
+-        }
+-        if (Purge)
++          LV1.Remove(it1LV1);
++          LV2.Remove(it1LV2);
++          if (AffichPurge)
++            std::cout << "Doubles removed in EdgeInter." << std::endl;
++          Purge = Standard_True;
+           break;
++        }
++        j++;
++        it2LV1.Next();
++      }
++      if (!Purge)
++      {
++        it1LV1.Next();
++        it1LV2.Next();
+         i++;
+       }
+     }
 --- a/src/BRepTopAdaptor/BRepTopAdaptor_TopolTool.cxx
 +++ b/src/BRepTopAdaptor/BRepTopAdaptor_TopolTool.cxx
 @@ -86,13 +86,6 @@
