@@ -37,6 +37,21 @@ defmodule OCEx.InspectionTest do
     assert {:ok, %{center: nil, axis: nil}} = OCEx.edge_info(line)
   end
 
+  test "faces that run past the knots of their splines still tell inside from outside" do
+    path = Path.expand("fixtures/extended-splines.brep", __DIR__)
+    cube = ok(OCEx.from_brep(File.read!(path)))
+    assert_valid(cube)
+    assert_in_delta ok(OCEx.volume(cube)), 8, 1.0e-9
+
+    for x <- [-1.3, -0.4, 0.45, 1.7],
+        y <- [-1.1, -0.2, 1.4, 2.2],
+        z <- [-0.9, -0.35, 0.55, 1.9] do
+      outside = Enum.map([x, y, z], &max(abs(&1 - 0.5) - 1, 0))
+      distance = outside |> Enum.map(&(&1 * &1)) |> Enum.sum() |> :math.sqrt()
+      assert_in_delta ok(OCEx.distance_to_point(cube, {x, y, z})), distance, 1.0e-7
+    end
+  end
+
   test "a tightly spaced loft station yields a planar filled section" do
     body = ok(OCEx.from_brep(File.read!(Path.join(__DIR__, "fixtures/rolled-edge.brep"))))
     before = ok(OCEx.to_brep(body))

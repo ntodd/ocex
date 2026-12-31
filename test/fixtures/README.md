@@ -1,4 +1,6 @@
-# Rolled edge section fixture
+# Shape fixtures
+
+## Rolled edge section
 
 `rolled-edge.brep` is a 10 × 10 mm crop of the procedurally modeled edge roll
 from Smith's public iPhone fit-dummy example. It contains a smooth multi-section
@@ -11,3 +13,11 @@ The test preserves both section faces and verifies material/empty-space probes.
 The old solid-first common operation returned a B-spline-supported face and
 `:non_planar_profile` at this station. Plane-first intersection retains planar
 support. Keep the fixture to test that case without rebuilding the full phone.
+
+## Extended splines
+
+`extended-splines.brep` is a cube that spans -0.5..1.5 on each axis. Each side is
+a bilinear B-spline surface with knots at 0 and 1, and its outline runs to -0.5
+and 1.5, past the knots. OCCT extrapolates the spline there, so the solid is
+valid, but its poles don't enclose it. The test measures distances from a grid of
+points. A classifier that skips faces by their poles has to leave these faces in.

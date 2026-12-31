@@ -131,6 +131,8 @@ architectures, OTP installations, and C++ runtimes. Do not copy a macOS NIF to L
 - **`erl_nif.h` missing:** install development headers for the actual OTP used by Mix.
 - **OCCT configuration not found or wrong version:** run the pinned installer and
   set `OpenCASCADE_DIR` to its configuration directory.
+- **`Symbol not found` or `undefined symbol` when loading the NIF:** the toolkit was
+  rebuilt after OCEx. Run `mix deps.clean ocex --build` and compile again.
 - **A shared library cannot be loaded:** restore the toolkit's runtime libraries
   at their installed location and check architecture compatibility.
 - **Changed toolkit/compiler/OTP:** clean the consumer's OCEx build with
