@@ -36,7 +36,7 @@
    //
 --- a/src/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
 +++ b/src/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
-@@ -30,6 +30,7 @@
+@@ -30,10 +30,16 @@
  #include <Geom_BSplineSurface.hxx>
  #include <Geom_Circle.hxx>
  #include <Geom_Ellipse.hxx>
@@ -44,7 +44,73 @@
  #include <Geom_CylindricalSurface.hxx>
  #include <Geom_ElementarySurface.hxx>
  #include <Geom_Line.hxx>
-@@ -1032,6 +1033,11 @@
++#include <GeomAPI_ProjectPointOnCurve.hxx>
+ #include <Geom_Plane.hxx>
++#include <TopoDS_Iterator.hxx>
++#include <TopTools_MapOfOrientedShape.hxx>
++#include <Geom2dAdaptor_Curve.hxx>
++#include <GeomAdaptor_Curve.hxx>
+ #include <Geom_RectangularTrimmedSurface.hxx>
+ #include <Geom_Surface.hxx>
+ #include <Geom_SurfaceOfLinearExtrusion.hxx>
+@@ -774,6 +780,25 @@
+ 
+ //=================================================================================================
+ 
++// Exchanges the pcurves that a seam edge has on the two sides of the surface
++static void SwapSeamPCurves(TopoDS_Edge theEdge, const TopoDS_Face& theFace)
++{
++  Standard_Real aFirst, aLast;
++  theEdge.Orientation(TopAbs_FORWARD);
++  const Handle(Geom2d_Curve) aPC1 = BRep_Tool::CurveOnSurface(theEdge, theFace, aFirst, aLast);
++  theEdge.Orientation(TopAbs_REVERSED);
++  const Handle(Geom2d_Curve) aPC2 = BRep_Tool::CurveOnSurface(theEdge, theFace, aFirst, aLast);
++  theEdge.Orientation(TopAbs_FORWARD);
++  TopLoc_Location            aLoc;
++  const Handle(Geom_Surface) aSurf = BRep_Tool::Surface(theFace, aLoc);
++  const GeomAbs_Shape        aCont = BRep_Tool::Continuity(theEdge, aSurf, aSurf, aLoc, aLoc);
++  BRep_Builder               aBuilder;
++  aBuilder.UpdateEdge(theEdge, aPC2, aPC1, aSurf, aLoc, BRep_Tool::Tolerance(theEdge));
++  aBuilder.Continuity(theEdge, aSurf, aSurf, aLoc, aLoc, aCont);
++}
++
++//=================================================================================================
++
+ static void ReconstructMissedSeam(const TopTools_SequenceOfShape& theRemovedEdges,
+                                   const TopoDS_Face&              theFrefFace,
+                                   const TopoDS_Edge&              theCurEdge,
+@@ -781,6 +806,7 @@
+                                   const gp_Pnt2d&                 theCurPoint,
+                                   const Standard_Real             theUperiod,
+                                   const Standard_Real             theVperiod,
++                                  TopTools_ListOfShape&           theSwappedEdges,
+                                   TopoDS_Edge&                    theSeamEdge,
+                                   gp_Pnt2d&                       theNextPoint)
+ {
+@@ -817,20 +843,8 @@
+         }
+         else
+         {
+-          TopAbs_Orientation anOri = anEdge.Orientation();
+-          anEdge.Orientation(TopAbs_FORWARD);
+-          Handle(Geom2d_Curve) aPC1 =
+-            BRep_Tool::CurveOnSurface(anEdge, theFrefFace, Param1, Param2);
+-          anEdge.Reverse();
+-          Handle(Geom2d_Curve) aPC2 =
+-            BRep_Tool::CurveOnSurface(anEdge, theFrefFace, Param1, Param2);
+-          anEdge.Reverse(); // again FORWARD
+-          TopLoc_Location             aLoc;
+-          BRep_Builder                aBB;
+-          Standard_Real               aTol  = BRep_Tool::Tolerance(anEdge);
+-          const Handle(Geom_Surface)& aSurf = BRep_Tool::Surface(theFrefFace, aLoc);
+-          aBB.UpdateEdge(anEdge, aPC2, aPC1, aSurf, aLoc, aTol);
+-          anEdge.Orientation(anOri);
++          SwapSeamPCurves(anEdge, theFrefFace);
++          theSwappedEdges.Append(anEdge);
+         }
+         aPC    = BRep_Tool::CurveOnSurface(anEdge, theFrefFace, Param1, Param2);
+         aParam = (anEdge.Orientation() == TopAbs_FORWARD) ? Param1 : Param2;
+@@ -1032,6 +1046,11 @@
      if (Abs(aParam) > Precision::PConfusion())
        aTranslation = -aParam;
  
@@ -56,7 +122,7 @@
      gp_Dir VdirSurfFace = AxisOfSurfFace.Direction();
      gp_Dir VdirRefSurf  = AxisOfRefSurf.Direction();
      gp_Dir XdirSurfFace = AxisOfSurfFace.XDirection();
-@@ -1046,15 +1052,8 @@
+@@ -1046,15 +1065,27 @@
      if (ScalProd < 0.)
        Y_Reverse = Standard_True;
  
@@ -66,11 +132,574 @@
 -      if (!AxisOfRefSurf.Direct())
 -        DirRef.Reverse();
 -      anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, DirRef);
--    }
--    else
--      anAngle = XdirRefSurf.Angle(XdirSurfFace);
 +    // The rotation has a direction whether or not the axes are opposed.
 +    anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, CrossProd1);
++
++    // Beyond its apex a cone has the opposite angle. The faces can be on different sides.
++    for (TopExp_Explorer anExp(theFace, TopAbs_EDGE); !aRefCone.IsNull() && anExp.More();
++         anExp.Next())
++    {
++      const TopoDS_Edge& anEdge = TopoDS::Edge(anExp.Current());
++      Standard_Real      aFirst, aLast;
++      const Handle(Geom2d_Curve) aPCurve =
++        BRep_Tool::CurveOnSurface(anEdge, theFace, aFirst, aLast);
++      if (aPCurve.IsNull() || BRep_Tool::Degenerated(anEdge))
++        continue;
++      const gp_Pnt2d aPnt2d = aPCurve->Value((aFirst + aLast) / 2.);
++      const gp_Pnt   aPnt   = SurfFace->Value(aPnt2d.X(), aPnt2d.Y());
++      const Standard_Real aU = (X_Reverse ? -aPnt2d.X() : aPnt2d.X()) + anAngle;
++      const Standard_Real aV = (aPnt2d.Y() + aTranslation) * (Y_Reverse ? -1. : 1.);
++      if (RefSurf->Value(aU + M_PI, aV).Distance(aPnt) < RefSurf->Value(aU, aV).Distance(aPnt))
++        anAngle += (anAngle > 0. ? -M_PI : M_PI);
++      break;
+     }
+-    else
+-      anAngle = XdirRefSurf.Angle(XdirSurfFace);
  
      ToRotate = (Abs(anAngle) > Precision::PConfusion());
  
+@@ -1542,6 +1573,242 @@
+ }
+ 
+ //=======================================================================
++// function : PCurveDeviation
++// purpose  : Returns the largest distance between a curve and its pcurve. Interpolated
++//            curves are off between their knots, so it looks at every interval.
++//=======================================================================
++static Standard_Real PCurveDeviation(const Handle(Geom2d_Curve)& thePCurve,
++                                     const Handle(Geom_Surface)& theSurface,
++                                     const TopLoc_Location&      theLocation,
++                                     const Handle(Geom_Curve)&   theCurve,
++                                     const Standard_Real         theFirst,
++                                     const Standard_Real         theLast)
++{
++  const Geom2dAdaptor_Curve anAdaptor2d(thePCurve, theFirst, theLast);
++  const GeomAdaptor_Curve   anAdaptor3d(theCurve, theFirst, theLast);
++  TColStd_Array1OfReal      aKnots2d(1, anAdaptor2d.NbIntervals(GeomAbs_CN) + 1);
++  TColStd_Array1OfReal      aKnots3d(1, anAdaptor3d.NbIntervals(GeomAbs_CN) + 1);
++  anAdaptor2d.Intervals(aKnots2d, GeomAbs_CN);
++  anAdaptor3d.Intervals(aKnots3d, GeomAbs_CN);
++
++  Standard_Real aDeviation = 0.;
++  for (Standard_Integer i = 0; i < 2; i++)
++  {
++    const TColStd_Array1OfReal& aKnots    = (i == 0 ? aKnots2d : aKnots3d);
++    const Standard_Integer      aNbPoints = Max(4, 16 / (aKnots.Length() - 1));
++    for (Standard_Integer j = aKnots.Lower(); j < aKnots.Upper(); j++)
++      for (Standard_Integer k = 0; k <= aNbPoints; k++)
++      {
++        const Standard_Real aParam = aKnots(j) + (aKnots(j + 1) - aKnots(j)) * k / aNbPoints;
++        const gp_Pnt2d      aPnt2d = thePCurve->Value(aParam);
++        const gp_Pnt aPnt = theSurface->Value(aPnt2d.X(), aPnt2d.Y()).Transformed(theLocation);
++        aDeviation        = Max(aDeviation, aPnt.Distance(theCurve->Value(aParam)));
++      }
++  }
++  return aDeviation;
++}
++
++//=======================================================================
++// function : MoveToSideOfChain
++// purpose  : On a closed surface a projected pcurve can lie a period away from the pcurves
++//            of the edges it replaces. Moves it to them. An edge on the seam has a pcurve
++//            on both sides, and theOtherSide selects the one of its reversed orientation.
++//            Returns false if the edges do not agree about the move.
++//=======================================================================
++static Standard_Boolean MoveToSideOfChain(const TopTools_SequenceOfShape& theChain,
++                                          const Standard_Boolean          theOtherSide,
++                                          const Handle(Geom_Surface)&     theSurface,
++                                          const TopLoc_Location&          theLocation,
++                                          const Handle(Geom_Curve)&       theCurve,
++                                          const Standard_Real             theFirst,
++                                          const Standard_Real             theLast,
++                                          Handle(Geom2d_Curve)&           thePCurve)
++{
++  const Handle(Geom_Surface) aBase = ClearRts(theSurface);
++  Standard_Real              aU1, aU2, aV1, aV2;
++  aBase->Bounds(aU1, aU2, aV1, aV2);
++  const Standard_Real aPeriod[2] = {aBase->IsUClosed() ? aU2 - aU1 : 0.,
++                                    aBase->IsVClosed() ? aV2 - aV1 : 0.};
++  if (aPeriod[0] == 0. && aPeriod[1] == 0.)
++    return Standard_True;
++
++  gp_XY aMove(0., 0.);
++  for (Standard_Integer i = 1; i <= theChain.Length(); i++)
++  {
++    TopoDS_Edge anEdge = TopoDS::Edge(theChain(i));
++    if (theOtherSide)
++      anEdge.Reverse();
++    Standard_Real              aFirst, aLast;
++    const Handle(Geom2d_Curve) aPCurve =
++      BRep_Tool::CurveOnSurface(anEdge, theSurface, theLocation, aFirst, aLast);
++    const Handle(Geom_Curve) aCurve = BRep_Tool::Curve(anEdge, aFirst, aLast);
++    if (aPCurve.IsNull() || aCurve.IsNull())
++      return Standard_False;
++
++    // Compare inside of the edge, because its end can be a pole, where one parameter is free
++    const Standard_Integer aNbSamples = 4;
++    for (Standard_Integer j = 1; j <= aNbSamples; j++)
++    {
++      const Standard_Real aParam = aFirst + (aLast - aFirst) * j / (aNbSamples + 1);
++      const gp_Pnt        aPoint = aCurve->Value(aParam);
++      GeomAPI_ProjectPointOnCurve aProjection(aPoint, theCurve, theFirst, theLast);
++      if (aProjection.NbPoints() == 0)
++        return Standard_False;
++      const gp_XY aNew = thePCurve->Value(aProjection.LowerDistanceParameter()).XY();
++      const gp_XY aGap = aPCurve->Value(aParam).XY() - aNew;
++      gp_XY       anEdgeMove(0., 0.);
++      for (Standard_Integer k = 1; k <= 2; k++)
++        if (aPeriod[k - 1] > 0.)
++          anEdgeMove.SetCoord(k, Round(aGap.Coord(k) / aPeriod[k - 1]) * aPeriod[k - 1]);
++      if (i == 1 && j == 1)
++        aMove = anEdgeMove;
++      else if (!aMove.IsEqual(anEdgeMove, Precision::PConfusion()))
++        return Standard_False;
++    }
++  }
++
++  // The ends have to meet the next edges of the face. At a pole only the parameters can tell,
++  // and elsewhere PCurveDeviation is stricter.
++  for (Standard_Integer anEnd = 0; anEnd < 2; anEnd++)
++  {
++    TopoDS_Edge            anEdge = TopoDS::Edge(anEnd == 0 ? theChain.First() : theChain.Last());
++    const Standard_Boolean isAtLast = ((anEdge.Orientation() == TopAbs_REVERSED) != (anEnd == 1));
++    if (theOtherSide)
++      anEdge.Reverse();
++    Standard_Real              aFirst, aLast;
++    const Handle(Geom2d_Curve) aPCurve =
++      BRep_Tool::CurveOnSurface(anEdge, theSurface, theLocation, aFirst, aLast);
++    const gp_XY aGap = aPCurve->Value(isAtLast ? aLast : aFirst).XY()
++                       - thePCurve->Value(anEnd == 0 ? theFirst : theLast).XY() - aMove;
++    if (Abs(aGap.X()) > 1.e-5 * (aU2 - aU1) || Abs(aGap.Y()) > 1.e-5 * (aV2 - aV1))
++      return Standard_False;
++  }
++
++  if (aMove.SquareModulus() > 0.)
++  {
++    thePCurve = Handle(Geom2d_Curve)::DownCast(thePCurve->Copy());
++    thePCurve->Translate(gp_Vec2d(aMove));
++  }
++  return Standard_True;
++}
++
++// A vertex is at least as loose as its edges
++static void CoverWithVertices(const TopoDS_Edge& theEdge)
++{
++  for (TopoDS_Iterator anIt(theEdge); anIt.More(); anIt.Next())
++    BRep_Builder().UpdateVertex(TopoDS::Vertex(anIt.Value()), BRep_Tool::Tolerance(theEdge));
++}
++
++// The distance between a joined edge and its pcurve that is still accepted
++static Standard_Real LargestDeviation(const TopTools_SequenceOfShape& theChain)
++{
++  Standard_Real aTolerance = Precision::Confusion();
++  for (Standard_Integer i = 1; i <= theChain.Length(); i++)
++    aTolerance = Max(aTolerance, BRep_Tool::Tolerance(TopoDS::Edge(theChain(i))));
++  return Max(10. * aTolerance, 1.e-4);
++}
++
++//=======================================================================
++// function : ProjectBesideChain
++// purpose  : Projects the curve that replaces a chain of edges on a surface, on the side of
++//            it where the edges are. Returns null if there is no pcurve that fits them, and
++//            raises theTolerance to the distance between the curve and its pcurve.
++//=======================================================================
++static Handle(Geom2d_Curve) ProjectBesideChain(const TopTools_SequenceOfShape& theChain,
++                                               const Standard_Boolean          theOtherSide,
++                                               const Handle(Geom_Surface)&     theSurface,
++                                               const TopLoc_Location&          theLocation,
++                                               const Handle(Geom_Curve)&       theCurve,
++                                               const Standard_Real             theFirst,
++                                               const Standard_Real             theLast,
++                                               Standard_Real&                  theTolerance)
++{
++  const Handle(Geom_Surface) aSurface =
++    Handle(Geom_Surface)::DownCast(theSurface->Transformed(theLocation.Transformation()));
++  Handle(Geom2d_Curve) aBest;
++  Standard_Real        aBestDeviation = LargestDeviation(theChain);
++  // The first projector interpolates and can miss the curve between its points. The second
++  // one approximates.
++  for (Standard_Integer aTry = 0; aTry < 2; aTry++)
++  {
++    ShapeConstruct_ProjectCurveOnSurface aProjector;
++    aProjector.Init(aSurface, Precision::Confusion());
++    Handle(Geom_Curve)   aCurve = theCurve;
++    Handle(Geom2d_Curve) aPCurve;
++    if (aTry == 0)
++      aProjector.Perform(aCurve, theFirst, theLast, aPCurve);
++    else
++      aProjector.PerformByProjLib(aCurve, theFirst, theLast, aPCurve);
++    if (aPCurve.IsNull()
++        || !MoveToSideOfChain(theChain,
++                              theOtherSide,
++                              theSurface,
++                              theLocation,
++                              theCurve,
++                              theFirst,
++                              theLast,
++                              aPCurve))
++      continue;
++    const Standard_Real aDeviation =
++      PCurveDeviation(aPCurve, theSurface, theLocation, theCurve, theFirst, theLast);
++    if (aDeviation <= aBestDeviation)
++    {
++      aBest          = aPCurve;
++      aBestDeviation = aDeviation;
++    }
++    if (!aBest.IsNull() && aBestDeviation <= theTolerance)
++      break;
++  }
++  if (!aBest.IsNull())
++    theTolerance = Max(theTolerance, aBestDeviation);
++  return aBest;
++}
++
++//=======================================================================
++// function : AddPCurvesOnClosedSurfaces
++// purpose  : Gives an edge that replaces a chain its pcurves on the closed surfaces of the
++//            faces. The other ones are added later, by projection, which does not know the
++//            side of a closed surface. Returns false if there is no good pcurve.
++//=======================================================================
++static Standard_Boolean AddPCurvesOnClosedSurfaces(const TopTools_SequenceOfShape& theChain,
++                                                   const TopTools_ListOfShape&     theFaces,
++                                                   const TopoDS_Edge&              theEdge)
++{
++  Standard_Real            aFirst, aLast;
++  const Handle(Geom_Curve) aCurve = BRep_Tool::Curve(theEdge, aFirst, aLast);
++  Standard_Real            aTol   = BRep_Tool::Tolerance(theEdge);
++  BRep_Builder             aBuilder;
++  for (TopTools_ListIteratorOfListOfShape anIt(theFaces); anIt.More(); anIt.Next())
++  {
++    TopLoc_Location            aLoc;
++    const Handle(Geom_Surface) aSurf = BRep_Tool::Surface(TopoDS::Face(anIt.Value()), aLoc);
++    if (aSurf.IsNull())
++      continue;
++    const Handle(Geom_Surface) aBase = ClearRts(aSurf);
++    if (!aBase->IsUClosed() && !aBase->IsVClosed())
++      continue;
++
++    const Handle(Geom2d_Curve) aPCurve =
++      ProjectBesideChain(theChain, Standard_False, aSurf, aLoc, aCurve, aFirst, aLast, aTol);
++    if (aPCurve.IsNull())
++      return Standard_False;
++    if (BRep_Tool::IsClosed(TopoDS::Edge(theChain.First()), aSurf, aLoc))
++    {
++      const Handle(Geom2d_Curve) anOther =
++        ProjectBesideChain(theChain, Standard_True, aSurf, aLoc, aCurve, aFirst, aLast, aTol);
++      if (anOther.IsNull())
++        return Standard_False;
++      aBuilder.UpdateEdge(theEdge, aPCurve, anOther, aSurf, aLoc, aTol);
++    }
++    else
++      aBuilder.UpdateEdge(theEdge, aPCurve, aSurf, aLoc, aTol);
++    aBuilder.Range(theEdge, aSurf, aLoc, aFirst, aLast);
++  }
++  CoverWithVertices(theEdge);
++  return Standard_True;
++}
++
++//=======================================================================
+ // function : GlueEdgesWithPCurves
+ // purpose  : Glues the pcurves of the sequence of edges
+ //           and glues their 3d curves
+@@ -1708,8 +1975,9 @@
+ 
+ //=================================================================================================
+ 
+-void ShapeUpgrade_UnifySameDomain::UnionPCurves(const TopTools_SequenceOfShape& theChain,
+-                                                TopoDS_Edge&                    theEdge)
++Standard_Boolean ShapeUpgrade_UnifySameDomain::UnionPCurves(
++  const TopTools_SequenceOfShape& theChain,
++  TopoDS_Edge&                    theEdge)
+ {
+   Standard_Real      aFirst3d, aLast3d;
+   Handle(Geom_Curve) aCurve   = BRep_Tool::Curve(theEdge, aFirst3d, aLast3d);
+@@ -1988,6 +2256,18 @@
+     Standard_Real aRange = ResLasts(ii) - ResFirsts(ii);
+     if (Abs(aRange3d - aRange) > aMaxTol)
+       IsBadRange = Standard_True;
++
++    // The pcurves of a closed chain can also be joined in the wrong order
++    const Handle(Geom_Surface) aSurf      = BRep_Tool::Surface(TopoDS::Face(aFaceSeq(ii)));
++    const Standard_Integer     aNbSamples = 8;
++    for (Standard_Integer k = 0; k <= aNbSamples && !IsBadRange; k++)
++    {
++      const Standard_Real aPart  = Standard_Real(k) / aNbSamples;
++      const gp_Pnt2d      aPnt2d = ResPCurves(ii)->Value(ResFirsts(ii) + aRange * aPart);
++      const gp_Pnt        aPnt   = aCurve->Value(aFirst3d + aRange3d * aPart);
++      if (aSurf->Value(aPnt2d.X(), aPnt2d.Y()).Distance(aPnt) > Max(10. * aMaxTol, 1.e-4))
++        IsBadRange = Standard_True;
++    }
+   }
+ 
+   if (IsBadRange)
+@@ -1995,12 +2275,18 @@
+     for (Standard_Integer ii = 1; ii <= ResPCurves.Length(); ii++)
+     {
+       const TopoDS_Face&                   aFace = TopoDS::Face(aFaceSeq(ii));
+-      Handle(Geom_Surface)                 aSurf = BRep_Tool::Surface(aFace);
+-      Handle(ShapeAnalysis_Surface)        aSAS  = new ShapeAnalysis_Surface(aSurf);
+-      ShapeConstruct_ProjectCurveOnSurface aToolProj;
+-      aToolProj.Init(aSAS, Precision::Confusion());
+-      Handle(Geom2d_Curve) aNewPCurve;
+-      if (aToolProj.Perform(aCurve, aFirst3d, aLast3d, aNewPCurve))
++      TopLoc_Location            aLoc;
++      const Handle(Geom_Surface) aSurf = BRep_Tool::Surface(aFace, aLoc);
++      Handle(Geom2d_Curve)       aNewPCurve =
++        ProjectBesideChain(theChain,
++                           anIsSeam && ii == 2,
++                           aSurf,
++                           aLoc,
++                           aCurve,
++                           aFirst3d,
++                           aLast3d,
++                           aTolEdge);
++      if (!aNewPCurve.IsNull())
+         ResPCurves(ii) = aNewPCurve;
+       else
+       {
+@@ -2068,6 +2354,30 @@
+     } // for (Standard_Integer ii = 1; ii <= ResPCurves.Length(); ii++)
+   }
+ 
++  // The edges stay apart if their pcurves cannot be joined
++  for (Standard_Integer ii = 1; ii <= ResPCurves.Length(); ii++)
++  {
++    TopLoc_Location            aLoc;
++    const Handle(Geom_Surface) aSurf = BRep_Tool::Surface(TopoDS::Face(aFaceSeq(ii)), aLoc);
++    const Standard_Real        aDeviation =
++      PCurveDeviation(ResPCurves(ii), aSurf, aLoc, aCurve, aFirst3d, aLast3d);
++    if (aDeviation <= LargestDeviation(theChain))
++      aTolEdge = Max(aTolEdge, aDeviation);
++    else
++    {
++      ResPCurves(ii) = ProjectBesideChain(theChain,
++                                          anIsSeam && ii == 2,
++                                          aSurf,
++                                          aLoc,
++                                          aCurve,
++                                          aFirst3d,
++                                          aLast3d,
++                                          aTolEdge);
++      if (ResPCurves(ii).IsNull())
++        return Standard_False;
++    }
++  }
++
+   if (anIsSeam)
+   {
+     aBuilder.UpdateEdge(theEdge, ResPCurves(1), ResPCurves(2), TopoDS::Face(aFaceSeq(1)), aTolEdge);
+@@ -2075,8 +2385,29 @@
+   else
+     for (Standard_Integer j = 1; j <= ResPCurves.Length(); j++)
+     {
+-      aBuilder.UpdateEdge(theEdge, ResPCurves(j), TopoDS::Face(aFaceSeq(j)), aTolEdge);
++      TopLoc_Location            aLoc;
++      const Handle(Geom_Surface) aSurf = BRep_Tool::Surface(TopoDS::Face(aFaceSeq(j)), aLoc);
++      if (!BRep_Tool::IsClosed(aFirstEdge, aSurf, aLoc))
++      {
++        aBuilder.UpdateEdge(theEdge, ResPCurves(j), aSurf, aLoc, aTolEdge);
++        continue;
++      }
++      // Another face uses the other side of the surface
++      const Handle(Geom2d_Curve) anOther =
++        ProjectBesideChain(theChain,
++                           Standard_True,
++                           aSurf,
++                           aLoc,
++                           aCurve,
++                           aFirst3d,
++                           aLast3d,
++                           aTolEdge);
++      if (anOther.IsNull())
++        return Standard_False;
++      aBuilder.UpdateEdge(theEdge, ResPCurves(j), anOther, aSurf, aLoc, aTolEdge);
+     }
++  CoverWithVertices(theEdge);
++  return Standard_True;
+ }
+ 
+ //=======================================================================
+@@ -2132,8 +2463,9 @@
+       // Construct new degenerated edge
+       gp_Pnt2d StartPoint = PointsOnEdge1[IndOnE1];
+       gp_Pnt2d EndPoint   = PointsOnEdge2[IndOnE2];
+-      if ((OrOfE1OnFace == TopAbs_FORWARD && IndOnE1 == 1)
+-          || (OrOfE1OnFace == TopAbs_REVERSED && IndOnE1 == 0))
++      // The new edge has the direction of the edges in the chain, which it replaces
++      if ((edgeFirst.Orientation() == TopAbs_FORWARD && IndOnE1 == 1)
++          || (edgeFirst.Orientation() == TopAbs_REVERSED && IndOnE1 == 0))
+       {
+         gp_Pnt2d Tmp = StartPoint;
+         StartPoint   = EndPoint;
+@@ -2234,7 +2566,8 @@
+     B.Add(E, V[1]);
+     B.UpdateVertex(V[0], 0., E, 0.);
+     B.UpdateVertex(V[1], dist, E, 0.);
+-    UnionPCurves(theChain, E);
++    if (!UnionPCurves(theChain, E))
++      return Standard_False;
+     OutEdge = E;
+     return Standard_True;
+   }
+@@ -2351,7 +2684,8 @@
+       B.UpdateVertex(V[0], 0., E, 0.);
+       B.UpdateVertex(V[1], lpar, E, 0.);
+     }
+-    UnionPCurves(theChain, E);
++    if (!UnionPCurves(theChain, E))
++      return Standard_False;
+     OutEdge = E;
+     return Standard_True;
+   }
+@@ -2387,8 +2721,18 @@
+ #ifdef OCCT_DEBUG
+       std::cout << "can not make analytical union => make approximation" << std::endl;
+ #endif
+-      TopoDS_Edge E = GlueEdgesWithPCurves(theChain, VF, VL);
+-      OutEdge       = E;
++      TopoDS_Edge          E = GlueEdgesWithPCurves(theChain, VF, VL);
++      TopTools_ListOfShape aFaces;
++      if (myEFmap.Contains(theChain.First()))
++      {
++        TopTools_ListIteratorOfListOfShape anIt(myEFmap.FindFromKey(theChain.First()));
++        for (; anIt.More(); anIt.Next())
++          aFaces.Append(myFaceNewFace.IsBound(anIt.Value()) ? myFaceNewFace(anIt.Value())
++                                                            : anIt.Value());
++      }
++      if (!AddPCurvesOnClosedSurfaces(theChain, aFaces, E))
++        return Standard_False;
++      OutEdge = E;
+       return Standard_True;
+     }
+     else
+@@ -3569,6 +3913,13 @@
+ 
+       TopTools_MapOfShape UsedEdges;
+ 
++      // The faces stay as they are if they cannot be merged, and so must their edges
++      TopTools_ListOfShape SwappedEdges;
++      const auto           RestoreSeams = [&]() {
++        for (TopTools_ListIteratorOfListOfShape it(SwappedEdges); it.More(); it.Next())
++          SwapSeamPCurves(TopoDS::Edge(it.Value()), F_RefFace);
++      };
++
+       Standard_Real FaceUmin = RealLast();
+       Standard_Real FaceVmin = RealLast();
+       for (Standard_Integer ii = 1; ii <= edges.Length(); ii++)
+@@ -3637,7 +3988,9 @@
+         gp_Pnt2d StartPoint = StartPCurve->Value(StartParam);
+         gp_Pnt2d CurPoint   = StartPCurve->Value(CurParam);
+ 
+-        TopoDS_Edge CurEdge = StartEdge;
++        TopoDS_Edge                 CurEdge = StartEdge;
++        TopTools_MapOfOrientedShape WireEdges;
++        WireEdges.Add(StartEdge);
+         for (;;) // loop till the end of current new wire
+         {
+           TopoDS_Edge NextEdge;
+@@ -3668,6 +4021,7 @@
+                                       CurPoint,
+                                       Uperiod,
+                                       Vperiod,
++                                      SwappedEdges,
+                                       NextEdge,
+                                       NextPoint);
+               }
+@@ -3742,6 +4096,9 @@
+ 
+               Handle(Geom2d_Curve) aPCurve =
+                 BRep_Tool::CurveOnSurface(anEdge, F_RefFace, fpar, lpar);
++              // An edge at a pole has none if it comes from another surface
++              if (aPCurve.IsNull())
++                continue;
+               Standard_Real aParam = (anEdge.Orientation() == TopAbs_FORWARD) ? fpar : lpar;
+               gp_Pnt2d      aPoint = aPCurve->Value(aParam);
+               Standard_Real DiffU  = Abs(aPoint.X() - CurPoint.X());
+@@ -3767,6 +4124,7 @@
+                                       CurPoint,
+                                       Uperiod,
+                                       Vperiod,
++                                      SwappedEdges,
+                                       NextEdge,
+                                       NextPoint);
+ 
+@@ -3806,15 +4164,26 @@
+                                     CurPoint,
+                                     Uperiod,
+                                     Vperiod,
++                                    SwappedEdges,
+                                     NextEdge,
+                                     NextPoint);
+               if (NextEdge.IsNull())
+               {
++                RestoreSeams();
+                 return;
+               }
+             }
+             else
++            {
++              RestoreSeams();
+               return;
++            }
++          }
++          // Give up if the walk goes around in circles, as it would not end
++          if (!WireEdges.Add(NextEdge))
++          {
++            RestoreSeams();
++            return;
+           }
+           CurPoint  = NextPoint;
+           CurEdge   = NextEdge;
+@@ -3881,8 +4250,6 @@
+         TopoDS_Wire anInternalWire;
+         BB.MakeWire(anInternalWire);
+         BB.Add(anInternalWire, aFirstEdge);
+-        TopoDS_Edge EndEdges[2];
+-        EndEdges[0] = EndEdges[1] = aFirstEdge;
+         TopoDS_Vertex VV[2];
+         TopExp::Vertices(aFirstEdge, VV[0], VV[1]);
+         for (;;)
+@@ -3897,15 +4264,15 @@
+             for (; itl.More(); itl.Next())
+             {
+               TopoDS_Edge anEdge = TopoDS::Edge(itl.Value());
+-              if (anEdge.IsSame(EndEdges[ii]))
++              // Use an edge only once, or the walk around a ring of them does not end
++              if (!InternalEdges.Contains(anEdge))
+                 continue;
+               found = Standard_True;
+               InternalEdges.RemoveKey(anEdge);
+               BB.Add(anInternalWire, anEdge);
+               TopoDS_Vertex V1, V2;
+               TopExp::Vertices(anEdge, V1, V2);
+-              VV[ii]       = (V1.IsSame(VV[ii])) ? V2 : V1;
+-              EndEdges[ii] = anEdge;
++              VV[ii] = (V1.IsSame(VV[ii])) ? V2 : V1;
+               break;
+             }
+           }
+@@ -4067,6 +4434,10 @@
+     sff.FixSplitFaceMode()           = 0;
+     sff.FixPeriodicDegeneratedMode() = 0;
+     SetFixWireModes(sff);
++    // The merged edges are where the edges were that they replace. Moving them by a period or
++    // making new pole edges breaks a good wire, above all on a torus or at a pole.
++    sff.FixWireTool()->FixShiftedMode()     = 0;
++    sff.FixWireTool()->FixDegeneratedMode() = 0;
+     sff.Perform();
+     TopoDS_Shape aNewFace = sff.Face();
+     myContext->Replace(aFace, aNewFace);
+--- a/src/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.hxx
++++ b/src/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.hxx
+@@ -175,8 +175,9 @@
+                                const TopTools_IndexedDataMapOfShapeListOfShape& theVFmap,
+                                TopoDS_Edge&                                     OutEdge);
+ 
+-  //! Unifies the pcurve of the chain into one pcurve of the edge
+-  void UnionPCurves(const TopTools_SequenceOfShape& theChain, TopoDS_Edge& theEdge);
++  //! Unifies the pcurve of the chain into one pcurve of the edge.
++  //! Returns false if there is no pcurve that fits the edge.
++  Standard_Boolean UnionPCurves(const TopTools_SequenceOfShape& theChain, TopoDS_Edge& theEdge);
+ 
+   //! Fills the history of the modifications during the operation.
+   Standard_EXPORT void FillHistory();

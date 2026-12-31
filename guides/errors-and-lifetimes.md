@@ -28,6 +28,7 @@ Persist a shape through BREP or STEP. Resource handles cannot be moved to anothe
 | `:unsupported_sweep_surface` | The face has no supported silhouette construction for this direction |
 | `:sweep_failed` | The boundary could not be partitioned or swept into valid material |
 | `:undefined_tangent` | The sampled edge derivative has no usable direction |
+| `:clean_failed` | `clean/1` could not merge faces and edges without breaking the shape. The input is still valid |
 | `:operation_failed` | A kernel builder or transfer failed, or volume centroid integration failed because of missing surface geometry or numerical errors |
 | `:invalid_shape` | Returned or imported topology failed OCCT validation |
 | `:invalid_brep` | BREP data is malformed or incomplete |

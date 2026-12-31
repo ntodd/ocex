@@ -43,6 +43,15 @@ only 6 to 12%.
   whose later cuts could remove nothing or the wrong part. The same happened to some
   cylinders and cones with opposed axes. Run the installer again for this too.
 - Cuts through a merged cone whose seams don't line up no longer come back empty.
+- `clean/1` works on more parts that a torus, a sphere or a stretched body crosses. It
+  returned `:invalid_shape` for a few percent of them, or a wrong volume without an error.
+  In Smith that made a cut or fuse fail although the cut itself was right. This also needs
+  the installer again. Without it, `clean/1` now tries again and leaves spline edges apart.
+- `clean/1` no longer crashes the VM on sectors of a sphere that share a pole, and no longer
+  runs until memory is used up when a face has a ring of loose edges inside. This needs the
+  installer too.
+- `clean/1` returns `:clean_failed` if it can't simplify a body. It was `:invalid_shape`,
+  which read as if the body was wrong.
 - Offsets and shells of bodies with coinciding edges no longer take cubic time.
 - Shutting down the VM during a native call no longer crashes it (OTP 26 and later).
 - Measurements include the small gap when an edge stops short of its vertex, so they no
