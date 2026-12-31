@@ -5,8 +5,8 @@ change. `modeling.cpp` is an older standalone experiment on booleans.
 
 ## Operations
 
-100 fixed cases call public functions on a box, a drilled plate, an enclosure and a
-line of text. Every result is recorded with its volume, area, length, bounds and
+104 fixed cases call public functions on a box, a drilled plate, an enclosure, a line of
+text and a loft. Every result is recorded with its volume, area, length, bounds and
 topology counts, and the comparison marks a case whose result changed.
 
 ```sh
@@ -52,6 +52,8 @@ One result is marked as different, on macOS: the enclosure's mesh splits some fl
 quadrilaterals along the other diagonal. Its volume, area and topology agree.
 No case is more than 2% slower in both runs.
 
+The four cases on the loft came later. See below.
+
 Whole models are the better guide to what a user sees. These are median times to
 evaluate three [Smith](https://github.com/ntodd/smith) models with its incremental cache off, in
 milliseconds:
@@ -64,6 +66,26 @@ milliseconds:
 
 On a toolkit from an earlier installer the same models save 10%, 6% and 12% on macOS.
 The rest needs `scripts/install-occt.sh` to run again.
+
+### Faces on splines, 2026-12-31
+
+The loft joins two spline outlines, one turned by 30 degrees. Before is the version that
+integrates only planes, cylinders, cones, spheres and tori directly, and leaves the rest to
+OCCT. Medians of two alternating runs in a Linux container (x86-64), with the same toolkit:
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| `volume/loft` | 8.3 s | 0.09 ms |
+| `center_of_mass/loft` | 10.3 s | 0.09 ms |
+| `area/loft` | 164 µs | 151 µs |
+| `length/loft` | 6.7 µs | 9.8 µs |
+
+`length/1` takes longer because it now reaches full accuracy. The other 100 cases don't
+measure splines, and none of them is more than 5% slower in both runs.
+
+The same comparison on 1,996 random bodies: all volumes take 2.4 s instead of 77 s, all
+centers 3.1 s instead of 139 s and all areas 3.5 s instead of 6.2 s. In 113 bodies the area
+differs by more than 0.01%, and by up to 5%. Fine meshes agree with the new values.
 
 ## Boolean experiments
 

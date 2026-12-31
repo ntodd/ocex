@@ -18,9 +18,9 @@ Run `scripts/install-occt.sh` again to get all of it. See
 OCEx still builds with the OCCT 7.9.3 installation you have, but whole models then save
 only 6 to 12%.
 
-- `volume/1`, `area/1`, `center_of_mass/1` and `face_info/1` integrate planes,
-  cylinders, cones, spheres and tori directly. Measuring a tilted part with L-shaped
-  faces could take 30 seconds and now takes less than a millisecond (#12).
+- `volume/1`, `area/1`, `center_of_mass/1` and `face_info/1` integrate faces directly.
+  Measuring a tilted part with L-shaped faces could take 30 seconds (#12), and the volume
+  of a loft between two splines almost 20. Both now take less than a millisecond.
 - Shapes with 40 or more edges are checked in parallel, and booleans run in parallel
   when their inputs have 60 or more faces in total. The installer patches data races in
   OCCT for this. With an older installation OCEx now uses one thread, also for the
@@ -54,6 +54,9 @@ only 6 to 12%.
   which read as if the body was wrong.
 - Offsets and shells of bodies with coinciding edges no longer take cubic time.
 - Shutting down the VM during a native call no longer crashes it (OTP 26 and later).
+- `area/1` and `face_info/1` are accurate for faces on splines, and `length/1` and
+  `edge_info/1` for splines. Areas could be off by up to 5%, most of all after
+  `offset/3`, and lengths by 0.4%.
 - Measurements include the small gap when an edge stops short of its vertex, so they no
   longer depend on where the gap is.
 
