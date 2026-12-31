@@ -104,7 +104,8 @@ defmodule OCEx.CrashTest do
 
   test "filleting edges that lose a vertex" do
     result = blend(:fillet, "missing-vertex", [1, 11], 1.1868728105689694)
-    assert result == {:error, :kernel_error}
+    # The step at which OCCT gives up differs between platforms.
+    assert result in [{:error, :kernel_error}, {:error, :operation_failed}]
   end
 
   test "filleting up to a closed edge without a curve on its face" do
@@ -122,7 +123,8 @@ defmodule OCEx.CrashTest do
       end
       |> run()
 
-    assert result == {:error, :invalid_solid}
+    # The step at which OCCT gives up differs between platforms.
+    assert result in [{:error, :invalid_solid}, {:error, :operation_failed}]
   end
 
   test "thickening faces when a side wall can't be built" do
