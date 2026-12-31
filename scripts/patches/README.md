@@ -80,9 +80,10 @@ Booleans:
   at each vertex, from one classified point to the next.
 - `BRep_Tool.cxx`: `CurveOnPlane` projects lines and circles that lie in the plane
   directly. It repeats the arithmetic of `GeomProjLib::ProjectOnPlane` and
-  `ProjLib_ProjectedCurve`, so the curve is the same to the last bit. Every other curve
-  still takes the general path. `IsPlane` compares the common surface types before it
-  tries casts.
+  `ProjLib_ProjectedCurve`, so the curve is the same to the last bit. GCC on arm64 is the
+  exception: it fuses multiply-adds, and one circle in 20 differs by 2e-16. Every other
+  curve still takes the general path. `IsPlane` compares the common surface types before
+  it tries casts.
 
 Point classification:
 

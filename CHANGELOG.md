@@ -9,8 +9,8 @@
 
 ### Performance
 
-Rebuilding whole models takes 45 to 52% less time on macOS and 37 to 50% less on Linux.
-Over 100 operations the mean saving is 64% and 61%, most of it in measurements. See the
+Rebuilding whole models takes 52 to 65% less time on macOS and 46 to 62% less on Linux.
+Over 100 operations the median saving is 50% and 53%. See the
 [benchmark results](https://github.com/ntodd/ocex/blob/main/benchmarks/README.md).
 
 Run `scripts/install-occt.sh` again to get all of it. See
@@ -28,7 +28,8 @@ only 6 to 12%.
 - Most results that were checked twice are checked once, and faces and edges listed
   from a shape aren't checked again.
 - The installer builds OCCT without signal conversion and with a patch that skips
-  unused work in fillets, booleans and point classification.
+  unused work in shape checks, booleans, point classification and fillets. Creating and
+  releasing check results, and the boxes of a boolean's inputs, also use threads.
 
 ### Fixes
 
