@@ -201,10 +201,70 @@ defmodule OCEx.RobustnessTest do
     assert {:error, _} = OCEx.from_brep(corrupted)
   end
 
+  test "one displaced curve among many is found" do
+    holes =
+      for x <- 0..7, y <- 0..4 do
+        ok(OCEx.cylinder(2, 10)) |> OCEx.translate({10 + 14 * x, 10 + 15 * y, -2}) |> ok()
+      end
+
+    plate = ok(OCEx.box(120, 80, 6)) |> OCEx.cut_many(holes) |> ok()
+    binary = ok(OCEx.to_brep(plate))
+    assert {:ok, _} = OCEx.from_brep(binary)
+
+    [head, curves, tail] =
+      Regex.run(~r/\A(.*?\nCurves \d+\n)(.*?)(Surfaces .*)\z/s, binary, capture: :all_but_first)
+
+    lines = String.split(curves, "\n", trim: true)
+
+    for index <- Enum.take_every(0..(length(lines) - 1), 13) do
+      moved =
+        List.update_at(lines, index, fn line ->
+          [kind, x | rest] = String.split(line)
+          {value, ""} = Float.parse(x)
+          Enum.join([kind, value + 0.5 | rest], " ") <> " "
+        end)
+
+      corrupted = head <> Enum.join(moved, "\n") <> "\n" <> tail
+      assert {index, {:error, :invalid_shape}} == {index, OCEx.from_brep(corrupted)}
+    end
+  end
+
   @tag :tmp_dir
   test "invalid STEP input returns an error", %{tmp_dir: dir} do
     path = Path.join(dir, "invalid.step")
     File.write!(path, "this is not STEP")
     assert {:error, _} = OCEx.read_step(path)
+  end
+
+  test "validity of faces with a common boundary is repeatable" do
+    points =
+      for i <- 0..63, a = i * :math.pi() / 32, do: {10 * :math.cos(a), 10 * :math.sin(a), 0}
+
+    edges = Enum.zip_with(points, tl(points) ++ [hd(points)], &ok(OCEx.edge(&1, &2)))
+    pair = ok(OCEx.face(ok(OCEx.wire(edges)))) |> twice()
+    assert length(ok(OCEx.faces(pair))) == 2
+    assert length(ok(OCEx.edges(pair))) == 64
+    # OCCT's parallel checker shares unguarded state between the two faces.
+    assert Enum.all?(1..300, fn _ -> OCEx.valid?(pair) == {:ok, true} end)
+  end
+
+  # A compound of two faces that use the same wire. References count from the last shape.
+  defp twice(face) do
+    [head, count, shapes] =
+      Regex.run(~r/^(.*\nTShapes )(\d+)(\n.*)\n\+1 0 \n*$/s, ok(OCEx.to_brep(face)),
+        capture: :all_but_first
+      )
+
+    [last] = Regex.run(~r/\nFa\n.*$/s, shapes)
+
+    shifted =
+      Regex.replace(~r/^(?:[-+]\d+ \d+ ?)+\*?$/m, shapes <> last, fn uses ->
+        Regex.replace(~r/([-+])(\d+) /, uses, fn _, sign, index ->
+          "#{sign}#{String.to_integer(index) + 2} "
+        end)
+      end)
+
+    compound = "Co\n\n1100000\n+3 0 +2 0 *\n\n+1 0 \n"
+    ok(OCEx.from_brep("#{head}#{String.to_integer(count) + 2}#{shifted}#{compound}"))
   end
 end

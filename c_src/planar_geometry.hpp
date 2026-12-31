@@ -130,7 +130,7 @@ TopoDS_Face planar_polygon(const std::vector<gp_Pnt> &points) {
   BRepBuilderAPI_MakeFace face(wire.Wire(), true);
   require(face.IsDone(), "invalid_profile");
   auto result=face.Face();
-  if (properties(result,"area").Mass()<0) result.Reverse();
+  if (surface_area(result)<0) result.Reverse();
   return result;
 }
 TopoDS_Shape planar_stroke(const TopoDS_Wire &wire, double width, const std::string &cap,

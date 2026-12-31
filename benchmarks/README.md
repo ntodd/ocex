@@ -1,4 +1,71 @@
-# Native CAD modeling experiments
+# Benchmarks
+
+`operations.exs` times public operations and is the one to run before and after a
+change. `modeling.cpp` is an older standalone experiment on booleans.
+
+## Operations
+
+100 fixed cases call public functions on a box, a drilled plate, an enclosure and a
+line of text. Every result is recorded with its volume, area, length, bounds and
+topology counts, and the comparison marks a case whose result changed.
+
+```sh
+mix run benchmarks/operations.exs --output=/tmp/before
+mix run benchmarks/operations.exs --output=/tmp/after      # on the other checkout
+mix run benchmarks/operations.exs --compare=/tmp/before,/tmp/after
+```
+
+`--only=cut` runs the cases whose name contains `cut`, and `--budget=100` spends
+100 ms on each. Run it without competing work, and alternate both versions.
+
+### Results, 2026-12-30
+
+Before is 0.5.0 plus the unreleased fixes, on a toolkit from its installer. After
+adds the direct integration, fewer and threaded checks, threaded booleans, and the
+toolkit built by the current installer. Both use OCCT 7.9.3. The machine is an 18-core
+Apple silicon Mac, with Linux in a container on it (Debian 13, arm64).
+`results/operations.csv` has the medians of two alternating runs. The table gives the
+geometric mean of the time saved for the main groups, and for all cases including those
+outside a group.
+
+| Group | Cases | macOS | Linux |
+| --- | ---: | ---: | ---: |
+| Volume, area, center of mass | 12 | 97% | 96% |
+| List faces or edges | 8 | 98% | 98% |
+| Import BREP or STEP | 5 | 71% | 70% |
+| Clean | 4 | 69% | 66% |
+| Translate, rotate, mirror, scale | 10 | 62% | 62% |
+| Fillet, chamfer | 3 | 61% | 64% |
+| Check validity | 4 | 58% | 58% |
+| Cut, fuse, common | 9 | 44% | 38% |
+| Section | 4 | 33% | 24% |
+| Write BREP or STEP | 5 | 31% | 40% |
+| Mesh, STL | 6 | 6% | 7% |
+| **All cases** | **100** | **71%** | **69%** |
+
+The mean gives every case the same weight, and measurements improved far more than
+modeling did. The median case saves 50% on macOS and 53% on Linux. One case is
+extreme: the center of mass of the drilled plate went from 5.6 s to 0.1 ms. Without it
+the means are 68% and 66%.
+
+One result is marked as different, on macOS: the enclosure's mesh splits some flat
+quadrilaterals along the other diagonal. Its volume, area and topology agree.
+No case is more than 2% slower in both runs.
+
+Whole models are the better guide to what a user sees. These are median times to
+evaluate three [Smith](https://github.com/ntodd/smith) models with its incremental cache off, in
+milliseconds:
+
+| Model | macOS before | after | saved | Linux before | after | saved |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `models/plant_stand.exs` | 2496 | 878 | 65% | 2937 | 1120 | 62% |
+| `models/deck_clip.exs` | 212 | 102 | 52% | 209 | 114 | 46% |
+| Plate, 40 holes, raised text | 139 | 50 | 64% | 138 | 61 | 56% |
+
+On a toolkit from an earlier installer the same models save 10%, 6% and 12% on macOS.
+The rest needs `scripts/install-occt.sh` to run again.
+
+## Boolean experiments
 
 The standalone harness compares copying vs OCCT non-destructive input sharing,
 sequential vs batched booleans, and serial vs parallel execution on 1, 8, and 32
@@ -17,15 +84,15 @@ cmake --build /tmp/ocex-modeling-bench --parallel 4
 Run without competing builds or benchmarks. There are two warmups per case and
 nine measured samples by default. CSVs retain every sample. The standalone
 experiment does not establish the concurrency safety of shared input geometry;
-production operations retain input copies, non-destructive mode, serial execution,
-and shape validation. A parallel flag is not a guarantee of a speedup.
+production operations retain input copies, non-destructive mode and shape validation.
+A parallel flag is not a guarantee of a speedup.
 
 The production additions `OCEx.cut_many/2` and `OCEx.fuse_many/2` submit separate
 tools in one Boolean operation. They do not construct an overlapping compound
 as a shortcut, nor remove intermediate checks from existing pairwise operations.
 Existing two-shape operations retain their behavior.
 
-## Findings — 2026-09-19
+### Findings, 2026-09-19
 
 OCCT 7.9.3, macOS arm64, two runs of nine measured samples per case after two
 warmups. The standalone harness uses CMake Release; the application measurements
@@ -46,7 +113,9 @@ validating, and cleaning pairwise intermediate results. Final validation remains
 
 Removing copies reduced the 32-cut chain from 156 to 151 ms, but increased the
 32-fusion chain from 396 to 455 ms. Parallel batches took 33.2 vs 31.5 ms for cuts
-and 56.9 vs 58.3 ms for fusions. Neither input sharing nor parallelism was adopted.
+and 56.9 vs 58.3 ms for fusions. Input sharing was not adopted. Production booleans
+run in parallel when their inputs have 60 or more faces in total, a threshold chosen
+later with `operations.exs` and whole models.
 Both raw result files include smaller workloads and every sample.
 
 Actual model profiling in Smith found another bottleneck: repeated precise

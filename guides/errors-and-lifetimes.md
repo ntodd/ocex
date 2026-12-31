@@ -43,7 +43,9 @@ measure intermediate shapes when narrowing down a failure.
 
 Every NIF call is scheduled as CPU-bound dirty work and serialized by a mutex. This keeps ordinary BEAM schedulers available and avoids assuming arbitrary OCCT operations are safe on shared native data. Mutating algorithms receive copied geometry. This favors predictable ownership over parallel geometry throughput.
 
-C++ exceptions are caught at the boundary. Native memory faults can still crash the VM; this is inherent to an in-process NIF. A process timeout or termination does not forcibly cancel a kernel call. Use trusted modeling inputs, and run experimental or untrusted workloads in a separate OS process. Kernel hot upgrades and hard cancellation are not supported.
+Within one call, OCCT's thread pool checks shapes with 40 or more edges and runs booleans whose inputs have 60 or more faces in total. That needs a toolkit from this version's `scripts/install-occt.sh`, which corrects data races in OCCT's parallel mode. With any other toolkit every call uses one thread.
+
+C++ exceptions are caught at the boundary. Native memory faults can still crash the VM; this is inherent to an in-process NIF. A process timeout or termination does not forcibly cancel a kernel call. Use trusted modeling inputs, and run experimental or untrusted workloads in a separate OS process. Kernel hot upgrades and hard cancellation are not supported. A normal VM shutdown waits for a running kernel call to return (OTP 26 and later). `:erlang.halt/2` with `flush: false` doesn't wait and can crash.
 
 The repository provides sanitizer and stress targets. The sanitizer instruments the wrapper, not an independently built OCCT installation.
 

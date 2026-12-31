@@ -50,6 +50,9 @@
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GCPnts_TangentialDeflection.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_BezierCurve.hxx>
 #include <GC_MakeArcOfCircle.hxx>
 #include <GProp_GProps.hxx>
 #include <GeomAPI_Interpolate.hxx>
@@ -73,10 +76,12 @@
 #include <TopTools_DataMapOfShapeShape.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopTools_MapOfOrientedShape.hxx>
+#include <TopTools_MapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -210,11 +215,29 @@ Shape &shape(ErlNifEnv *env, Term term, TopAbs_ShapeEnum type = TopAbs_SHAPE) {
   require(type == TopAbs_SHAPE || result.value.ShapeType() == type, "wrong_shape_type");
   return result;
 }
-Term resource(ErlNifEnv *env, const TopoDS_Shape &value, std::shared_ptr<const int> revision = {}) {
-  require(!value.IsNull(), "operation_failed");
-  require(BRepCheck_Analyzer(value).IsValid(), "invalid_shape");
-  if (!revision)
-    revision = std::make_shared<const int>(0);
+// Counts subshapes, and stops at a limit to stay cheap on a large shape.
+int count(const TopoDS_Shape &value, TopAbs_ShapeEnum kind, int limit) {
+  int total = 0;
+  for (TopExp_Explorer it(value, kind); it.More() && total < limit; it.Next())
+    ++total;
+  return total;
+}
+// OCCT 7.9.3 has data races in its parallel mode. Faces that share a wire can fail
+// a parallel check at random. Our toolkit patch corrects them and defines this.
+#ifdef OCEX_OCCT_PARALLEL
+constexpr bool toolkit_threads = true;
+#else
+constexpr bool toolkit_threads = false;
+#endif
+// Waking the thread pool costs more than it saves on a small shape.
+bool valid(const TopoDS_Shape &value) {
+  const bool parallel = toolkit_threads && count(value, TopAbs_EDGE, 40) == 40;
+  return BRepCheck_Analyzer(value, true, parallel).IsValid();
+}
+// Keeps a shape that is known to be valid. A check covers every subshape, so a
+// face or edge of a stored shape doesn't need its own.
+Term store(ErlNifEnv *env, const TopoDS_Shape &value,
+           std::shared_ptr<const int> revision = std::make_shared<const int>(0)) {
   void *storage = enif_alloc_resource(state(env)->shape_type, sizeof(Shape));
   require(storage != nullptr, "out_of_memory");
   new (storage) Shape{value, std::move(revision), &state(env)->live_resources};
@@ -222,6 +245,11 @@ Term resource(ErlNifEnv *env, const TopoDS_Shape &value, std::shared_ptr<const i
   Term result = enif_make_resource(env, storage);
   enif_release_resource(storage);
   return result;
+}
+Term resource(ErlNifEnv *env, const TopoDS_Shape &value) {
+  require(!value.IsNull(), "operation_failed");
+  require(valid(value), "invalid_shape");
+  return store(env, value);
 }
 TopoDS_Shape copy_structure(const TopoDS_Shape &value, TopTools_DataMapOfShapeShape &copies) {
   // A member used several times stays one member. Place each use afterward.
@@ -235,8 +263,9 @@ TopoDS_Shape copy_structure(const TopoDS_Shape &value, TopTools_DataMapOfShapeSh
   }
   return copies.Find(source).Located(value.Location()).Oriented(value.Orientation());
 }
-TopoDS_Shape copy(const TopoDS_Shape &value) {
-  auto result = BRepBuilderAPI_Copy(value, true, false).Shape();
+// Curves and surfaces can stay shared if nothing edits the copy.
+TopoDS_Shape copy(const TopoDS_Shape &value, bool geometry = true) {
+  auto result = BRepBuilderAPI_Copy(value, geometry, false).Shape();
   // OCCT returns a shape without geometry, such as an empty compound, as it
   // is. Adding that to another shape would clear a flag on the caller's own.
   if (!result.IsPartner(value))
@@ -266,19 +295,80 @@ const char *type_name(TopAbs_ShapeEnum type) {
     return "shape";
   }
 }
-GProp_GProps properties(const TopoDS_Shape &value, const std::string &kind) {
-  GProp_GProps props;
-  if (kind == "length")
-    BRepGProp::LinearProperties(value, props, true, false);
-  else if (kind == "area")
-    BRepGProp::SurfaceProperties(value, props, 1.0e-9, true);
-  else
-    BRepGProp::VolumePropertiesGK(value, props, 1.0e-9, true, true, false, false, true);
-  return props;
+#include "mass_properties.hpp"
+
+// First moments are taken about an origin near the shape, to keep their digits.
+struct Moments {
+  long double mass = 0, x = 0, y = 0, z = 0;
+  void add(double weight, const gp_XYZ &center) {
+    mass += weight;
+    x += static_cast<long double>(weight) * center.X();
+    y += static_cast<long double>(weight) * center.Y();
+    z += static_cast<long double>(weight) * center.Z();
+  }
+  void add(const mass::Sums &sums, int first, double sign) {
+    mass += sign * sums.value[first];
+    x += sign * sums.value[first + 1];
+    y += sign * sums.value[first + 2];
+    z += sign * sums.value[first + 3];
+  }
+  gp_Pnt center(const gp_XYZ &origin) const {
+    return gp_Pnt(mass == 0 ? origin : origin + gp_XYZ(x / mass, y / mass, z / mass));
+  }
+};
+gp_XYZ first_point(const TopoDS_Shape &value) {
+  TopExp_Explorer it(value, TopAbs_VERTEX);
+  return it.More() ? BRep_Tool::Pnt(TopoDS::Vertex(it.Current())).XYZ() : gp_XYZ(0, 0, 0);
 }
+double edge_length(const TopoDS_Shape &value) {
+  double total = 0;
+  TopTools_MapOfShape seen;
+  for (TopExp_Explorer it(value, TopAbs_EDGE); it.More(); it.Next()) {
+    const auto &edge = TopoDS::Edge(it.Current());
+    if (!seen.Add(edge))
+      continue;
+    double first, last;
+    TopLoc_Location location;
+    if (!BRep_Tool::Curve(edge, location, first, last).IsNull() && mass::unit_scale(location)) {
+      BRepAdaptor_Curve curve(edge);
+      const double range = curve.LastParameter() - curve.FirstParameter();
+      if (curve.GetType() == GeomAbs_Line || curve.GetType() == GeomAbs_Circle) {
+        total += curve.GetType() == GeomAbs_Line ? range : range * curve.Circle().Radius();
+        continue;
+      }
+    }
+    GProp_GProps part;
+    BRepGProp::LinearProperties(edge, part, true, false);
+    total += part.Mass();
+  }
+  return total;
+}
+Moments area_moments(const TopoDS_Shape &value, const gp_XYZ &origin) {
+  Moments total;
+  TopTools_MapOfShape seen;
+  for (TopExp_Explorer it(value, TopAbs_FACE); it.More(); it.Next()) {
+    const auto &face = TopoDS::Face(it.Current());
+    if (!seen.Add(face))
+      continue;
+    TopLoc_Location location;
+    mass::Sums sums;
+    if (!BRep_Tool::Surface(face, location).IsNull() &&
+        mass::Face(face, origin).integrate(sums)) {
+      total.add(sums, 0, 1);
+      continue;
+    }
+    GProp_GProps part;
+    BRepGProp::SurfaceProperties(face, part, 1.0e-9, true);
+    total.add(part.Mass(), part.CentreOfMass().XYZ() - origin);
+  }
+  return total;
+}
+double surface_area(const TopoDS_Shape &value) {
+  return static_cast<double>(area_moments(value, first_point(value)).mass);
+}
+
 Term edge_info(ErlNifEnv *env, const TopoDS_Edge &edge) {
   BRepAdaptor_Curve curve(edge);
-  auto props = properties(edge, "length");
   const char *type = "other";
   Term radius = atom(env, "nil"), dir = atom(env, "nil");
   Term center = atom(env, "nil"), axis = atom(env, "nil");
@@ -300,7 +390,7 @@ Term edge_info(ErlNifEnv *env, const TopoDS_Edge &edge) {
     std::swap(start, end);
   return map(env,
              {{"type", atom(env, type)},
-              {"length", number(env, props.Mass())},
+              {"length", number(env, edge_length(edge))},
               {"start", point(env, start)},
               {"end", point(env, end)},
               {"direction", dir},
@@ -311,7 +401,8 @@ Term edge_info(ErlNifEnv *env, const TopoDS_Edge &edge) {
 }
 Term face_info(ErlNifEnv *env, const TopoDS_Face &face) {
   BRepAdaptor_Surface surface(face);
-  auto props = properties(face, "area");
+  const auto origin = first_point(face);
+  const auto moments = area_moments(face, origin);
   const char *type = "other";
   Term normal = atom(env, "nil"), radius = atom(env, "nil");
   Term axis_origin = atom(env, "nil"), axis_direction = atom(env, "nil");
@@ -334,8 +425,8 @@ Term face_info(ErlNifEnv *env, const TopoDS_Face &face) {
   double u0, u1, v0, v1;
   BRepTools::UVBounds(face, u0, u1, v0, v1);
   return map(env, {{"type", atom(env, type)},
-                   {"area", number(env, props.Mass())},
-                   {"center", point(env, props.CentreOfMass())},
+                   {"area", number(env, static_cast<double>(moments.mass))},
+                   {"center", point(env, moments.center(origin))},
                    {"normal", normal},
                    {"axis_origin", axis_origin},
                    {"axis_direction", axis_direction},
@@ -365,13 +456,13 @@ TopoDS_Shape boolean_many(const TopoDS_Shape &a, const std::vector<TopoDS_Shape>
   operation.SetTools(tools);
   operation.SetNonDestructive(true);
   // Small booleans lose more to scheduling than they gain. Parallelize only
-  // batches against substantial topology; use OCCT's pool without changing
-  // its process-wide size or releasing our resource/state lock.
-  int faces = 0;
-  if (values.size() >= 3)
-    for (TopExp_Explorer e(a, TopAbs_FACE); e.More() && faces < 128; e.Next())
-      ++faces;
-  operation.SetRunParallel(faces >= 128);
+  // against substantial topology; use OCCT's pool without changing its
+  // process-wide size or releasing our resource/state lock.
+  constexpr int substantial = 60;
+  int faces = count(a, TopAbs_FACE, substantial);
+  for (const auto &value : values)
+    faces += count(value, TopAbs_FACE, substantial);
+  operation.SetRunParallel(toolkit_threads && faces >= substantial);
   operation.Build();
   require(operation.IsDone() && !operation.HasErrors(), "operation_failed");
   if (complete)
@@ -416,12 +507,8 @@ std::vector<TopoDS_Shape> subshapes(const TopoDS_Shape &value, TopAbs_ShapeEnum 
 // Signed face contributions can cancel partway through a closed shell.
 // GProp_GProps::Add resets the centroid at zero running mass, losing the
 // first moment of that prefix. Sum signed moments across faces instead.
-struct VolumeMoments {
-  long double mass = 0, mx = 0, my = 0, mz = 0;
-};
-
-bool add_shell_moments(const TopoDS_Shell &shell, const gp_XYZ &origin, VolumeMoments &total) {
-  VolumeMoments sum = total;
+bool add_shell(const TopoDS_Shell &shell, const gp_XYZ &origin, bool centroid, Moments &total) {
+  Moments sum = total;
   TopTools_MapOfOrientedShape seen;
   BRepGProp_VinertGK contribution;
   contribution.SetLocation(gp_Pnt(origin));
@@ -432,14 +519,22 @@ bool add_shell_moments(const TopoDS_Shell &shell, const gp_XYZ &origin, VolumeMo
       continue;
     TopLoc_Location location;
     require(!BRep_Tool::Surface(face, location).IsNull(), "operation_failed");
+    mass::Sums sums;
+    if (mass::Face(face, origin).integrate(sums)) {
+      sum.add(sums, 4, face.Orientation() == TopAbs_FORWARD ? 1 : -1);
+      continue;
+    }
     BRepGProp_Face surface(face, true);
     BRepGProp_Domain trim(face);
     double error = face.NbChildren() == 0
-                       ? contribution.Perform(surface, 1.0e-9, true)
-                       : contribution.Perform(surface, trim, 1.0e-9, true);
+                       ? contribution.Perform(surface, 1.0e-9, centroid)
+                       : contribution.Perform(surface, trim, 1.0e-9, centroid);
     require(error >= 0, "operation_failed");
-    long double weight = contribution.Mass();
-    if (weight == 0) {
+    if (!centroid) {
+      sum.mass += contribution.Mass();
+      continue;
+    }
+    if (contribution.Mass() == 0) {
       // A plane through the origin contributes nothing. A curved face
       // can cancel its own mass while retaining a nonzero moment, which
       // OCCT cannot express as a centroid. Retry the entire shell.
@@ -447,46 +542,65 @@ bool add_shell_moments(const TopoDS_Shell &shell, const gp_XYZ &origin, VolumeMo
         return false;
       continue;
     }
-    const gp_Pnt center = contribution.CentreOfMass();
-    sum.mass += weight;
-    sum.mx += weight * center.X();
-    sum.my += weight * center.Y();
-    sum.mz += weight * center.Z();
+    sum.add(contribution.Mass(), contribution.CentreOfMass().XYZ() - origin);
   }
   total = sum;
   return true;
 }
-
-gp_Pnt volume_centroid(const TopoDS_Shape &body) {
-  VolumeMoments total;
+std::vector<TopoDS_Shell> closed_shells(const TopoDS_Shape &body) {
+  std::vector<TopoDS_Shell> result;
   for (const auto &item : subshapes(body, TopAbs_SHELL)) {
     const auto &shell = TopoDS::Shell(item);
-    if (BRepCheck_Shell(shell).Closed(false) != BRepCheck_NoError)
-      continue;
-
-    // Use a nearby integration origin, even for translated solids.
-    auto vertices = subshapes(shell, TopAbs_VERTEX);
-    gp_XYZ origin(0, 0, 0);
-    for (const auto &v : vertices)
-      origin += BRep_Tool::Pnt(TopoDS::Vertex(v)).XYZ();
-    if (!vertices.empty())
-      origin /= static_cast<double>(vertices.size());
-
-    if (add_shell_moments(shell, origin, total))
-      continue;
-
-    // Try three independent, oblique offsets within one shell diagonal.
-    // All faces in an attempt must use the same integration origin.
-    Bnd_Box box;
-    BRepBndLib::Add(shell, box, false);
-    double step = std::sqrt(box.SquareExtent()) / 8;
-    require(add_shell_moments(shell, origin + gp_XYZ(1, 2, 3) * step, total) ||
-                add_shell_moments(shell, origin + gp_XYZ(3, 1, 2) * step, total) ||
-                add_shell_moments(shell, origin + gp_XYZ(2, 3, 1) * step, total),
-            "operation_failed");
+    if (BRepCheck_Shell(shell).Closed(false) == BRepCheck_NoError)
+      result.push_back(shell);
+  }
+  return result;
+}
+// A nearby integration origin keeps digits, even for translated solids.
+gp_XYZ middle_vertex(const TopoDS_Shape &shell) {
+  auto vertices = subshapes(shell, TopAbs_VERTEX);
+  gp_XYZ origin(0, 0, 0);
+  for (const auto &v : vertices)
+    origin += BRep_Tool::Pnt(TopoDS::Vertex(v)).XYZ();
+  return vertices.empty() ? origin : origin / static_cast<double>(vertices.size());
+}
+double solid_volume(const TopoDS_Shape &body) {
+  Moments total;
+  for (const auto &shell : closed_shells(body))
+    add_shell(shell, middle_vertex(shell), false, total);
+  return static_cast<double>(total.mass);
+}
+gp_Pnt volume_centroid(const TopoDS_Shape &body) {
+  gp_XYZ anchor;
+  Moments total;
+  for (const auto &shell : closed_shells(body)) {
+    gp_XYZ origin = middle_vertex(shell);
+    if (total.mass == 0)
+      anchor = origin;
+    Moments part;
+    if (!add_shell(shell, origin, true, part)) {
+      // Try three independent, oblique offsets within one shell diagonal.
+      // All faces in an attempt must use the same integration origin.
+      Bnd_Box box;
+      BRepBndLib::Add(shell, box, false);
+      const double step = std::sqrt(box.SquareExtent()) / 8;
+      const gp_XYZ first = origin;
+      bool found = false;
+      for (const auto &offset : {gp_XYZ(1, 2, 3), gp_XYZ(3, 1, 2), gp_XYZ(2, 3, 1)}) {
+        origin = first + offset * step;
+        if ((found = add_shell(shell, origin, true, part)))
+          break;
+      }
+      require(found, "operation_failed");
+    }
+    const auto shift = origin - anchor;
+    total.mass += part.mass;
+    total.x += part.x + part.mass * shift.X();
+    total.y += part.y + part.mass * shift.Y();
+    total.z += part.z + part.mass * shift.Z();
   }
   require(total.mass != 0, "empty_shape");
-  return gp_Pnt(total.mx / total.mass, total.my / total.mass, total.mz / total.mass);
+  return total.center(anchor);
 }
 
 void drawing_source(const TopoDS_Shape &value) {
@@ -510,7 +624,7 @@ TopoDS_Shape drawing_edges(const std::vector<TopoDS_Shape> &groups) {
     for (const auto &value : subshapes(group, TopAbs_EDGE)) {
       auto edge = TopoDS::Edge(value);
       if (!BRep_Tool::Degenerated(edge) &&
-          properties(edge, "length").Mass() > Precision::Confusion())
+          edge_length(edge) > Precision::Confusion())
         edges.push_back(edge);
     }
   }
@@ -646,8 +760,8 @@ TopoDS_Shape extrude_face(const TopoDS_Shape &face, const gp_Vec &vector, double
   draft.Build();
   require(draft.IsDone(), "draft_failed");
   result = draft.Shape();
-  require(result.ShapeType() == TopAbs_SOLID && BRepCheck_Analyzer(result).IsValid() &&
-              properties(result, "volume").Mass() > 1e-9,
+  require(result.ShapeType() == TopAbs_SOLID && valid(result) &&
+              solid_volume(result) > 1e-9,
           "invalid_solid");
   return result;
 }
@@ -713,7 +827,7 @@ TopoDS_Shape extrude_until(const TopoDS_Shape &profile, const gp_Dir &direction,
     auto prism = extrude_face(face, gp_Vec(direction) * length, 0);
     auto trimmed = boolean<BRepAlgoAPI_Common>(prism, half);
     auto solids = subshapes(trimmed, TopAbs_SOLID);
-    require(solids.size() == 1 && properties(solids.front(), "volume").Mass() > 1e-9,
+    require(solids.size() == 1 && solid_volume(solids.front()) > 1e-9,
             "invalid_solid");
     results.push_back(solids.front());
   }
@@ -742,7 +856,7 @@ TopoDS_Shape offset_shape(const TopoDS_Shape &source, double distance, GeomAbs_J
     builder.MakeOffsetShape();
     require(builder.IsDone(), "thicken_failed");
     result = builder.Shape();
-    require(!subshapes(result, TopAbs_SOLID).empty() && properties(result, "volume").Mass() > 1e-9,
+    require(!subshapes(result, TopAbs_SOLID).empty() && solid_volume(result) > 1e-9,
             "invalid_solid");
   } else {
     BRepOffsetAPI_MakeOffsetShape builder;
@@ -752,18 +866,17 @@ TopoDS_Shape offset_shape(const TopoDS_Shape &source, double distance, GeomAbs_J
     result = builder.Shape();
     require(!subshapes(result, TopAbs_FACE).empty(), "offset_failed");
     if (source.ShapeType() == TopAbs_SOLID) {
-      double original = properties(source, "volume").Mass();
-      double amount = properties(result, "volume").Mass();
+      double original = solid_volume(source);
+      double amount = solid_volume(result);
       double tolerance = std::max(1e-9, original * 1e-9);
       require(!subshapes(result, TopAbs_SOLID).empty() && amount > 1e-9, "invalid_offset");
       require(distance > 0 ? amount > original + tolerance : amount < original - tolerance,
               "invalid_offset");
       auto outside = distance > 0 ? boolean<BRepAlgoAPI_Cut>(source, result)
                                   : boolean<BRepAlgoAPI_Cut>(result, source);
-      require(std::abs(properties(outside, "volume").Mass()) <= tolerance, "invalid_offset");
+      require(std::abs(solid_volume(outside)) <= tolerance, "invalid_offset");
     }
   }
-  require(BRepCheck_Analyzer(result).IsValid(), "invalid_shape");
   return result;
 }
 
@@ -893,7 +1006,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
   }
   if (op == "mirror") {
     arity(3);
-    auto body = copy(shape(env, a[0]).value);
+    const auto &body = shape(env, a[0]).value;
     gp_Trsf transform;
     transform.SetMirror(gp_Ax2(xyz(env, a[1]), gp_Dir(vector(env, a[2], true))));
     return resource(env, BRepBuilderAPI_Transform(body, transform, true).Shape());
@@ -977,10 +1090,15 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
   }
   if (op == "clean") {
     arity(1);
-    ShapeUpgrade_UnifySameDomain builder(copy(shape(env, a[0]).value), true, true, true);
+    const auto &body = shape(env, a[0]).value;
+    const auto source = copy(body);
+    ShapeUpgrade_UnifySameDomain builder(source, true, true, true);
     builder.AllowInternalEdges(false);
     builder.Build();
-    return resource(env, builder.Shape());
+    // OCCT may edit curves of its input even when it finds nothing to merge.
+    // Drop that input for a new copy of the original, which has passed its check.
+    return builder.Shape().IsEqual(source) ? store(env, copy(body, false))
+                                           : resource(env, builder.Shape());
   }
   if (op == "edge_sample") {
     arity(2);
@@ -1036,7 +1154,6 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     require(wire.Closed(), "open_wire");
     BRepBuilderAPI_MakeFace builder(wire, true);
     require(builder.IsDone(), "operation_failed");
-    require(BRepCheck_Analyzer(builder.Face()).IsValid(), "invalid_shape");
     return resource(env, builder.Face());
   }
   if (op == "split" || op == "section") {
@@ -1160,7 +1277,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     require(frenet || enif_is_identical(a[2], atom(env, "corrected")));
     BRepBuilderAPI_MakeFace face(profile, true);
     require(face.IsDone(), "non_planar_profile");
-    require(BRepCheck_Analyzer(face.Face()).IsValid(), "invalid_shape");
+    require(valid(face.Face()), "invalid_shape");
     BRepTools_WireExplorer explorer(path);
     require(explorer.More(), "empty_path");
     auto start = explorer.CurrentVertex();
@@ -1195,7 +1312,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     builder.Build();
     require(builder.IsDone(), "operation_failed");
     require(builder.MakeSolid(), "invalid_solid");
-    require(properties(builder.Shape(), "volume").Mass() > 1e-9, "invalid_solid");
+    require(solid_volume(builder.Shape()) > 1e-9, "invalid_solid");
     return resource(env, builder.Shape());
   }
   if (op == "sew") {
@@ -1262,7 +1379,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     builder.Build();
     require(builder.IsDone(), "draft_failed");
     auto result = builder.Shape();
-    require(result.ShapeType() == TopAbs_SOLID && properties(result, "volume").Mass() > 1e-9,
+    require(result.ShapeType() == TopAbs_SOLID && solid_volume(result) > 1e-9,
             "invalid_solid");
     return resource(env, result);
   }
@@ -1298,15 +1415,15 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
                                  BRepOffset_Skin, false, false, join);
     require(builder.IsDone(), "operation_failed");
     auto result = builder.Shape();
-    require(result.ShapeType() == TopAbs_SOLID && properties(result, "volume").Mass() > 1e-9,
+    require(result.ShapeType() == TopAbs_SOLID && solid_volume(result) > 1e-9,
             "invalid_solid");
     if (thickness < 0) {
-      double original_volume = properties(body.value, "volume").Mass();
+      double original_volume = solid_volume(body.value);
       double tolerance = std::max(1e-9, original_volume * 1e-9);
-      require(properties(result, "volume").Mass() < original_volume - tolerance,
+      require(solid_volume(result) < original_volume - tolerance,
               "invalid_thickness");
       auto outside = boolean<BRepAlgoAPI_Cut>(result, body.value);
-      require(std::abs(properties(outside, "volume").Mass()) <= tolerance, "invalid_thickness");
+      require(std::abs(solid_volume(outside)) <= tolerance, "invalid_thickness");
     }
     return resource(env, result);
   }
@@ -1347,8 +1464,8 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     common.SetNonDestructive(true);
     common.Build();
     require(common.IsDone() && !common.HasErrors(), "operation_failed");
-    require(BRepCheck_Analyzer(common.Shape()).IsValid(), "invalid_shape");
-    return enif_make_tuple2(env, result, number(env, properties(common.Shape(), "volume").Mass()));
+    require(valid(common.Shape()), "invalid_shape");
+    return enif_make_tuple2(env, result, number(env, solid_volume(common.Shape())));
   }
   if (op == "cut_many" || op == "fuse_many") {
     arity(2);
@@ -1452,7 +1569,6 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
         builder.Add(radius, TopoDS::Edge(copier.ModifiedShape(selected(i))));
       builder.Build();
       require(builder.IsDone(), "operation_failed");
-      require(BRepCheck_Analyzer(builder.Shape()).IsValid(), "invalid_shape");
       return resource(env, builder.Shape());
     }
     BRepFilletAPI_MakeChamfer builder(copied);
@@ -1460,7 +1576,6 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
       builder.Add(radius, TopoDS::Edge(copier.ModifiedShape(selected(i))));
     builder.Build();
     require(builder.IsDone(), "operation_failed");
-    require(BRepCheck_Analyzer(builder.Shape()).IsValid(), "invalid_shape");
     return resource(env, builder.Shape());
   }
   for (auto kind :
@@ -1473,7 +1588,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
       TopExp::MapShapes(body.value, kind, items);
       std::vector<Term> result;
       for (int i = 1; i <= items.Extent(); ++i)
-        result.push_back(resource(env, items(i), body.revision));
+        result.push_back(store(env, items(i), body.revision));
       return list(env, result);
     }
   }
@@ -1487,7 +1602,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
   }
   if (op == "valid") {
     arity(1);
-    return atom(env, BRepCheck_Analyzer(shape(env, a[0]).value).IsValid() ? "true" : "false");
+    return atom(env, valid(shape(env, a[0]).value) ? "true" : "false");
   }
   if (op == "volume" || op == "area" || op == "length" || op == "center_of_mass") {
     arity(1);
@@ -1496,10 +1611,12 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
       return number(env, body.volume);
     if (op == "center_of_mass")
       return point(env, volume_centroid(body.value));
-    auto props = properties(body.value, op);
-    auto result = number(env, props.Mass());
+    const double amount = op == "volume" ? solid_volume(body.value)
+                          : op == "area" ? surface_area(body.value)
+                                         : edge_length(body.value);
+    auto result = number(env, amount);
     if (op == "volume") {
-      body.volume = props.Mass();
+      body.volume = amount;
       body.has_volume = true;
     }
     return result;
@@ -1555,7 +1672,6 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
       throw Error{"invalid_brep"};
     }
     require(!result.IsNull() && !stream.fail(), "invalid_brep");
-    require(BRepCheck_Analyzer(result).IsValid(), "invalid_shape");
     return resource(env, result);
   }
   if (op == "write_step") {
@@ -1574,7 +1690,7 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
     require(reader.ReadFile(path.c_str()) == IFSelect_RetDone, "io_error");
     require(reader.TransferRoots() > 0, "invalid_shape");
     auto result = reader.OneShape();
-    require(!result.IsNull() && BRepCheck_Analyzer(result).IsValid(), "invalid_shape");
+    require(!result.IsNull(), "invalid_shape");
     return resource(env, result);
   }
   if (op == "write_stl") {
@@ -1624,6 +1740,11 @@ int load(ErlNifEnv *env, void **data, Term) {
     delete s;
     return -1;
   }
+#if ERL_NIF_MAJOR_VERSION > 2 || ERL_NIF_MINOR_VERSION >= 17
+  // Halting destroys the toolkit's static objects. Let a running call finish
+  // first, because it still uses them.
+  enif_set_option(env, ERL_NIF_OPT_DELAY_HALT);
+#endif
   *data = s;
   return 0;
 }

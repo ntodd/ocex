@@ -196,7 +196,7 @@ Term text_geometry(ErlNifEnv *env, const std::vector<Term> &args) {
         regions.push_back(restrictor.Current());
       require(!regions.empty(), "invalid_glyph");
       auto glyph = collection(regions);
-      require(BRepCheck_Analyzer(glyph).IsValid(), "invalid_glyph");
+      require(valid(glyph), "invalid_glyph");
       bounds = text_bounds(env, glyph);
       shapes.push_back(glyph);
     }
@@ -213,8 +213,8 @@ Term text_geometry(ErlNifEnv *env, const std::vector<Term> &args) {
   auto result = shapes.front();
   for (size_t i = 1; i < shapes.size(); ++i)
     result = boolean<BRepAlgoAPI_Fuse>(result, shapes[i]);
-  require(BRepCheck_Analyzer(result).IsValid(), "invalid_glyph");
-  return map(env, {{"shape", resource(env, result)},
+  require(valid(result), "invalid_glyph");
+  return map(env, {{"shape", store(env, result)},
                    {"glyphs", list(env, glyphs)},
                    {"advance", number(env, pen_x)},
                    {"ink_bounds", text_bounds(env, result)},

@@ -1,0 +1,2150 @@
+--- a/adm/cmake/occt_defs_flags.cmake
++++ b/adm/cmake/occt_defs_flags.cmake
+@@ -42,7 +42,6 @@
+     set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-deprecated-declarations")
+     set (CMAKE_C_FLAGS   "${CMAKE_C_FLAGS}   -Wno-deprecated-declarations")
+   endif()
+-  add_definitions(-DOCC_CONVERT_SIGNALS)
+ endif()
+ 
+ # enable structured exceptions for MSVC
+--- a/src/AdvApprox/AdvApprox_ApproxAFunction.cxx
++++ b/src/AdvApprox/AdvApprox_ApproxAFunction.cxx
+@@ -442,7 +442,6 @@
+   Standard_Real* TABINT = (Standard_Real*)&IntervalsArray(1);
+ 
+   ErrorCode = 0;
+-  CoefficientArray.Init(0);
+ 
+   //-------------------------- Verification des entrees ------------------
+ 
+@@ -612,6 +611,11 @@
+     for (i = 0, j = (NumCurves - 1) * TotalDimension * NumMaxCoeffs + 1; i < f; i++, j++)
+     {
+       CoefficientArray.SetValue(j, Coefficients.Value(i));
++    }
++    // The array has room for MaxSegments curves. Clear the rest of this one only.
++    for (; i < NumMaxCoeffs * TotalDimension; i++, j++)
++    {
++      CoefficientArray.SetValue(j, 0.0);
+     }
+ 
+ #ifdef OCCT_DEBUG
+--- a/src/BOPAlgo/BOPAlgo_Builder_3.cxx
++++ b/src/BOPAlgo/BOPAlgo_Builder_3.cxx
+@@ -44,6 +44,7 @@
+ #include <BOPAlgo_Tools.hxx>
+ #include <NCollection_IncAllocator.hxx>
+ #include <NCollection_Vector.hxx>
++#include <OSD_Parallel.hxx>
+ 
+ #include <TopTools_IndexedMapOfShape.hxx>
+ #include <TopTools_MapOfShape.hxx>
+@@ -144,6 +145,24 @@
+     }
+   }
+ 
++  // Compute the missing boxes of the solids, each independent of the others
++  NCollection_Vector<Standard_Integer> aVBoxes;
++  for (i = 0; i < aNbS; ++i)
++  {
++    if (myDS->ShapeInfo(i).ShapeType() == TopAbs_SOLID && myDS->ShapeInfo(i).Box().IsVoid())
++    {
++      aVBoxes.Append(i);
++    }
++  }
++  OSD_Parallel::For(
++    0,
++    aVBoxes.Length(),
++    [this, &aVBoxes](const Standard_Integer theIndex) {
++      const Standard_Integer aSolid = aVBoxes(theIndex);
++      myDS->BuildBndBoxSolid(aSolid, myDS->ChangeShapeInfo(aSolid).ChangeBox(), myCheckInverted);
++    },
++    !myRunParallel);
++
+   BRep_Builder aBB;
+ 
+   // Get all solids
+@@ -155,7 +174,7 @@
+ 
+   for (i = 0; i < aNbS; ++i)
+   {
+-    BOPDS_ShapeInfo& aSI = myDS->ChangeShapeInfo(i);
++    const BOPDS_ShapeInfo& aSI = myDS->ShapeInfo(i);
+     if (aSI.ShapeType() != TopAbs_SOLID)
+     {
+       continue;
+@@ -168,9 +187,7 @@
+     const TopoDS_Solid& aSolid = (*(TopoDS_Solid*)(&aS));
+     //
+     // Bounding box for the solid aS
+-    Bnd_Box& aBoxS = aSI.ChangeBox();
+-    if (aBoxS.IsVoid())
+-      myDS->BuildBndBoxSolid(i, aBoxS, myCheckInverted);
++    const Bnd_Box& aBoxS = aSI.Box();
+ 
+     // Build Draft Solid
+     TopTools_ListOfShape aLIF;
+--- a/src/BOPAlgo/BOPAlgo_CheckerSI.cxx
++++ b/src/BOPAlgo/BOPAlgo_CheckerSI.cxx
+@@ -137,7 +137,7 @@
+   // 1. myDS
+   myDS = new BOPDS_DS(myAllocator);
+   myDS->SetArguments(myArguments);
+-  myDS->Init(myFuzzyValue);
++  myDS->Init(myFuzzyValue, myRunParallel);
+   //
+   // 2 myContext
+   myContext = new IntTools_Context;
+--- a/src/BOPAlgo/BOPAlgo_PaveFiller.cxx
++++ b/src/BOPAlgo/BOPAlgo_PaveFiller.cxx
+@@ -203,7 +203,7 @@
+   // 1.myDS
+   myDS = new BOPDS_DS(myAllocator);
+   myDS->SetArguments(myArguments);
+-  myDS->Init(myFuzzyValue);
++  myDS->Init(myFuzzyValue, myRunParallel);
+   //
+   // 2 myContext
+   myContext = new IntTools_Context;
+--- a/src/BOPDS/BOPDS_DS.cxx
++++ b/src/BOPDS/BOPDS_DS.cxx
+@@ -30,7 +30,9 @@
+ #include <GeomAPI_ProjectPointOnCurve.hxx>
+ #include <gp_Pnt.hxx>
+ #include <IntTools_Tools.hxx>
++#include <NCollection_Array1.hxx>
+ #include <NCollection_BaseAllocator.hxx>
++#include <OSD_Parallel.hxx>
+ #include <Precision.hxx>
+ #include <Standard_Assert.hxx>
+ #include <TopoDS.hxx>
+@@ -284,7 +286,7 @@
+ 
+ //=================================================================================================
+ 
+-void BOPDS_DS::Init(const Standard_Real theFuzz)
++void BOPDS_DS::Init(const Standard_Real theFuzz, const Standard_Boolean theRunParallel)
+ {
+   Standard_Integer                    i1, i2, j, aI, aNb, aNbS, aNbE, aNbSx;
+   Standard_Integer                    n1, n2, n3, nV, nW, nE, aNbF;
+@@ -368,6 +370,20 @@
+       aBox.Add(aP);
+     }
+   }
++  // Boxes of edges and faces without their sub-shapes, each independent of the others
++  NCollection_Array1<Bnd_Box> aBoxes(0, myNbSourceShapes - 1);
++  OSD_Parallel::For(
++    0,
++    myNbSourceShapes,
++    [this, &aBoxes](const Standard_Integer theIndex) {
++      const BOPDS_ShapeInfo& aSI = ShapeInfo(theIndex);
++      if (aSI.ShapeType() == TopAbs_EDGE || aSI.ShapeType() == TopAbs_FACE)
++      {
++        BRepBndLib::Add(aSI.Shape(), aBoxes.ChangeValue(theIndex));
++      }
++    },
++    !theRunParallel || myNbSourceShapes < 64);
++  //
+   // 2.2 Edge
+   aNbE = 0;
+   for (j = 0; j < myNbSourceShapes; ++j)
+@@ -435,7 +451,7 @@
+       }
+       //
+       Bnd_Box& aBox = aSI.ChangeBox();
+-      BRepBndLib::Add(aE, aBox);
++      aBox          = aBoxes(j);
+       //
+       const TColStd_ListOfInteger& aLV = aSI.SubShapes();
+       aIt1.Initialize(aLV);
+@@ -465,7 +481,7 @@
+       const TopoDS_Shape& aS = aSI.Shape();
+       //
+       Bnd_Box& aBox = aSI.ChangeBox();
+-      BRepBndLib::Add(aS, aBox);
++      aBox          = aBoxes(j);
+       //
+       TColStd_ListOfInteger& aLW = aSI.ChangeSubShapes();
+       aIt1.Initialize(aLW);
+--- a/src/BOPDS/BOPDS_DS.hxx
++++ b/src/BOPDS/BOPDS_DS.hxx
+@@ -103,7 +103,10 @@
+ 
+   //! Initializes the data structure for
+   //! the arguments
+-  Standard_EXPORT void Init(const Standard_Real theFuzz = Precision::Confusion());
++  //! @param theFuzz the additional tolerance
++  //! @param theRunParallel compute the boxes of edges and faces in parallel
++  Standard_EXPORT void Init(const Standard_Real    theFuzz        = Precision::Confusion(),
++                            const Standard_Boolean theRunParallel = Standard_False);
+ 
+   //! Selector
+   //! Returns the total number of shapes stored
+--- a/src/BRep/BRep_Tool.cxx
++++ b/src/BRep/BRep_Tool.cxx
+@@ -26,18 +26,29 @@
+ #include <BRep_Tool.hxx>
+ #include <BRep_TVertex.hxx>
+ #include <ElSLib.hxx>
++#include <Geom2d_Circle.hxx>
+ #include <Geom2d_Curve.hxx>
++#include <Geom2d_Line.hxx>
+ #include <Geom2d_TrimmedCurve.hxx>
+ #include <Geom2dAdaptor.hxx>
++#include <Geom_BSplineSurface.hxx>
++#include <Geom_Circle.hxx>
++#include <Geom_ConicalSurface.hxx>
+ #include <Geom_Curve.hxx>
++#include <Geom_CylindricalSurface.hxx>
++#include <Geom_Line.hxx>
+ #include <Geom_OffsetSurface.hxx>
+ #include <Geom_Plane.hxx>
+ #include <Geom_RectangularTrimmedSurface.hxx>
++#include <Geom_SphericalSurface.hxx>
+ #include <Geom_Surface.hxx>
++#include <Geom_ToroidalSurface.hxx>
+ #include <Geom_TrimmedCurve.hxx>
+ #include <GeomAdaptor_Curve.hxx>
+ #include <GeomAdaptor_Surface.hxx>
+ #include <GeomProjLib.hxx>
++#include <gp_Circ2d.hxx>
++#include <gp_Lin2d.hxx>
+ #include <gp_Pnt.hxx>
+ #include <gp_Pnt2d.hxx>
+ #include <NCollection_IncAllocator.hxx>
+@@ -347,6 +358,86 @@
+   if (theIsStored)
+     *theIsStored = Standard_False;
+   return CurveOnPlane(E, S, L, First, Last);
++}
++
++// Lines and circles that lie in a plane keep their type and parameters there. ProjectToPlane
++// repeats the arithmetic of GeomProjLib::ProjectOnPlane and ProjLib_ProjectedCurve for them, so the
++// result is the same. It returns null for every other curve.
++static gp_Pnt ProjectPnt(const gp_Ax3& thePlane, const gp_Pnt& thePoint)
++{
++  const gp_Dir& aDir   = thePlane.Direction();
++  Standard_Real aShift = gp_Vec(thePoint, thePlane.Location()) * gp_Vec(aDir);
++  aShift /= aDir * aDir;
++  gp_Pnt aPnt;
++  aPnt.SetXYZ(thePoint.XYZ() + aShift * aDir.XYZ());
++  return aPnt;
++}
++
++static gp_Vec ProjectVec(const gp_Ax3& thePlane, const gp_Vec& theVec)
++{
++  const gp_Dir& aDir = thePlane.Direction();
++  const gp_Vec  aZ(aDir);
++  gp_Vec        aVec = theVec;
++  // ProjLib converts the vector back to a direction, which normalizes it once more.
++  aVec -= ((theVec * aZ) / (aDir * gp_Dir(aZ))) * aZ;
++  return aVec;
++}
++
++static gp_Pnt2d ToPlane(const gp_Ax3& thePlane, const gp_Pnt& thePoint)
++{
++  const gp_Vec aVec(thePlane.Location(), thePoint);
++  return gp_Pnt2d(aVec.Dot(gp_Vec(thePlane.XDirection())), aVec.Dot(gp_Vec(thePlane.YDirection())));
++}
++
++static gp_Dir2d ToPlane(const gp_Ax3& thePlane, const gp_Dir& theDir)
++{
++  return gp_Dir2d(theDir.Dot(thePlane.XDirection()), theDir.Dot(thePlane.YDirection()));
++}
++
++static Handle(Geom2d_Curve) ProjectToPlane(const Handle(Geom_Curve)& theCurve,
++                                           const gp_Ax3&             thePlane)
++{
++  if (theCurve->DynamicType() == STANDARD_TYPE(Geom_Line))
++  {
++    const gp_Lin aLine = static_cast<const Geom_Line*>(theCurve.get())->Lin();
++    const gp_Vec aDir  = ProjectVec(thePlane, gp_Vec(aLine.Direction()));
++    if (Abs(aDir.Magnitude() - 1.) < Precision::Confusion())
++    {
++      return new Geom2d_Line(gp_Lin2d(ToPlane(thePlane, ProjectPnt(thePlane, aLine.Location())),
++                                      ToPlane(thePlane, gp_Dir(aDir))));
++    }
++  }
++  else if (theCurve->DynamicType() == STANDARD_TYPE(Geom_Circle))
++  {
++    const gp_Circ       aCirc   = static_cast<const Geom_Circle*>(theCurve.get())->Circ();
++    const gp_Dir&       aX      = aCirc.Position().XDirection();
++    const gp_Dir&       aY      = aCirc.Position().YDirection();
++    const gp_Vec        aVecX   = ProjectVec(thePlane, gp_Vec(aX));
++    const gp_Vec        aVecY   = ProjectVec(thePlane, gp_Vec(aY));
++    const Standard_Real aRadius = aCirc.Radius();
++    constexpr Standard_Real aSquareTol = Precision::Approximation() * Precision::Approximation();
++    if (aVecX.SquareMagnitude() < aSquareTol || aVecY.SquareMagnitude() < aSquareTol
++        || aVecX.CrossSquareMagnitude(aVecY) < aSquareTol
++        || !gp_Dir(aVecX).IsNormal(gp_Dir(aVecY), Precision::Angular()))
++    {
++      return Handle(Geom2d_Curve)();
++    }
++    const gp_Pnt        aCenter   = ProjectPnt(thePlane, aCirc.Location());
++    const Standard_Real aProjectX = aCenter.Distance(
++      ProjectPnt(thePlane, aCirc.Location().Translated(aRadius * gp_Vec(aX))));
++    const Standard_Real aProjectY = aCenter.Distance(
++      ProjectPnt(thePlane, aCirc.Location().Translated(aRadius * gp_Vec(aY))));
++    if (Abs(aProjectX - aProjectY) < Precision::Confusion())
++    {
++      const gp_Dir aDirX(aVecX);
++      const gp_Ax2 anAxes(aCenter, aDirX ^ gp_Dir(aVecY), aDirX);
++      return new Geom2d_Circle(gp_Circ2d(gp_Ax22d(ToPlane(thePlane, anAxes.Location()),
++                                                  ToPlane(thePlane, anAxes.XDirection()),
++                                                  ToPlane(thePlane, anAxes.YDirection())),
++                                         aProjectX));
++    }
++  }
++  return Handle(Geom2d_Curve)();
+ }
+ 
+ //=======================================================================
+@@ -394,6 +485,15 @@
+     C3D                  = Handle(Geom_Curve)::DownCast(C3D->Transformed(aTrsf));
+     f                    = C3D->TransformedParameter(f, aTrsf);
+     l                    = C3D->TransformedParameter(l, aTrsf);
++  }
++
++  if (l - f > Precision::Confusion())
++  {
++    Handle(Geom2d_Curve) aDirect = ProjectToPlane(C3D, GP->Position());
++    if (!aDirect.IsNull())
++    {
++      return aDirect;
++    }
+   }
+ 
+   // Perform projection
+@@ -1671,6 +1771,22 @@
+   Handle(Geom_Plane)                     aGP;
+   Handle(Geom_RectangularTrimmedSurface) aGRTS;
+   Handle(Geom_OffsetSurface)             aGOFS;
++  //
++  if (!aS.IsNull())
++  {
++    // A failed cast compares the names of all base classes. Try the common types first.
++    const Handle(Standard_Type)& aType = aS->DynamicType();
++    if (aType == STANDARD_TYPE(Geom_Plane))
++    {
++      return Standard_True;
++    }
++    if (aType == STANDARD_TYPE(Geom_CylindricalSurface) || aType == STANDARD_TYPE(Geom_BSplineSurface)
++        || aType == STANDARD_TYPE(Geom_ConicalSurface) || aType == STANDARD_TYPE(Geom_SphericalSurface)
++        || aType == STANDARD_TYPE(Geom_ToroidalSurface))
++    {
++      return Standard_False;
++    }
++  }
+   //
+   aGRTS = Handle(Geom_RectangularTrimmedSurface)::DownCast(aS);
+   aGOFS = Handle(Geom_OffsetSurface)::DownCast(aS);
+--- a/src/BRepCheck/BRepCheck_Analyzer.cxx
++++ b/src/BRepCheck/BRepCheck_Analyzer.cxx
+@@ -37,6 +37,10 @@
+ #include <TopoDS_Shape.hxx>
+ #include <TopTools_MapOfShape.hxx>
+ 
++#include <algorithm>
++#include <atomic>
++#include <vector>
++
+ //! Functor for multi-threaded execution.
+ class BRepCheck_ParallelAnalyzer
+ {
+@@ -100,7 +104,7 @@
+               OCC_CATCH_SIGNALS
+               if (MapS.Add(aVertex))
+               {
+-                aResOfVertex->InContext(aShape);
++                Handle(BRepCheck_Vertex)::DownCast(aResOfVertex)->InContext(aShape, Standard_True);
+               }
+             }
+             catch (Standard_Failure const& anException)
+@@ -133,7 +137,7 @@
+               OCC_CATCH_SIGNALS
+               if (MapS.Add(exp.Current()))
+               {
+-                aFaceVertexRes->InContext(aShape);
++                Handle(BRepCheck_Vertex)::DownCast(aFaceVertexRes)->InContext(aShape, Standard_True);
+               }
+             }
+             catch (Standard_Failure const& anException)
+@@ -162,7 +166,7 @@
+               OCC_CATCH_SIGNALS
+               if (MapS.Add(exp.Current()))
+               {
+-                aFaceEdgeRes->InContext(aShape);
++                Handle(BRepCheck_Edge)::DownCast(aFaceEdgeRes)->InContext(aShape, Standard_True);
+ 
+                 if (performwire)
+                 {
+@@ -345,18 +349,57 @@
+   myShape = theShape;
+   myMap.Clear();
+   Put(theShape, B);
++  // The results check their own shape when they are created, one independent of the other.
++  if (myIsParallel)
++  {
++    OSD_Parallel::For(1, myMap.Extent() + 1, [this, B](const Standard_Integer theIndex) {
++      try
++      {
++        myMap.ChangeFromIndex(theIndex) = Create(myMap.FindKey(theIndex), B);
++      }
++      catch (Standard_Failure const&)
++      {
++        // Fails again below, where the caller gets the exception itself.
++      }
++    });
++  }
++  try
++  {
++    for (Standard_Integer anI = 1; anI <= myMap.Extent(); ++anI)
++    {
++      Handle(BRepCheck_Result)& aResult = myMap.ChangeFromIndex(anI);
++      if (aResult.IsNull())
++      {
++        aResult = Create(myMap.FindKey(anI), B);
++      }
++    }
++  }
++  catch (Standard_Failure const&)
++  {
++    myMap.Clear(); // it has shapes without a result
++    throw;
++  }
+   Perform();
+ }
+ 
+ //=================================================================================================
+ 
+-void BRepCheck_Analyzer::Put(const TopoDS_Shape& theShape, const Standard_Boolean B)
++BRepCheck_Analyzer::~BRepCheck_Analyzer()
+ {
+-  if (myMap.Contains(theShape))
++  if (myIsParallel)
+   {
+-    return;
++    // Every result owns maps and lists, and freeing them takes longer than some checks.
++    OSD_Parallel::For(1, myMap.Extent() + 1, [this](const Standard_Integer theIndex) {
++      myMap.ChangeFromIndex(theIndex).Nullify();
++    });
+   }
++}
+ 
++//=================================================================================================
++
++Handle(BRepCheck_Result) BRepCheck_Analyzer::Create(const TopoDS_Shape&    theShape,
++                                                    const Standard_Boolean B) const
++{
+   Handle(BRepCheck_Result) HR;
+   switch (theShape.ShapeType())
+   {
+@@ -393,18 +436,113 @@
+   {
+     HR->SetParallel(myIsParallel);
+   }
+-  myMap.Add(theShape, HR);
++  return HR;
++}
+ 
++//=================================================================================================
++
++void BRepCheck_Analyzer::Put(const TopoDS_Shape& theShape, const Standard_Boolean B)
++{
++  if (myMap.Contains(theShape))
++  {
++    return;
++  }
++
++  myMap.Add(theShape, Handle(BRepCheck_Result)());
++
+   for (TopoDS_Iterator theIterator(theShape); theIterator.More(); theIterator.Next())
+   {
+-    Put(theIterator.Value(), B); // performs minimum on each shape
++    Put(theIterator.Value(), B);
++  }
++}
++
++//=================================================================================================
++
++void BRepCheck_Analyzer::PerformLongestFirst()
++{
++  // The last checks to finish decide the time, so start with those that take longest:
++  // solids, which walk all of their faces, and then faces by their number of edges.
++  struct Item
++  {
++    Standard_Integer Cost;
++    Standard_Integer Index;
++  };
++
++  std::vector<Item> anItems;
++  int64_t           aTotal = 0;
++  for (Standard_Integer anI = 1; anI <= myMap.Extent(); ++anI)
++  {
++    const TopoDS_Shape& aShape = myMap.FindKey(anI);
++    Standard_Integer    aCost  = 0;
++    switch (aShape.ShapeType())
++    {
++      case TopAbs_SOLID:
++        aCost = myMap.Extent();
++        break;
++      case TopAbs_FACE:
++        aCost = 2;
++        for (TopoDS_Iterator aWire(aShape); aWire.More(); aWire.Next())
++        {
++          aCost += 1 + 2 * aWire.Value().NbChildren();
++        }
++        break;
++      case TopAbs_EDGE:
++        aCost = 1;
++        break;
++      default: // checked in the context of a shape above
++        continue;
++    }
++    anItems.push_back({aCost, anI});
++    aTotal += aShape.ShapeType() == TopAbs_SOLID ? 0 : aCost;
++  }
++  std::stable_sort(anItems.begin(), anItems.end(), [](const Item& theA, const Item& theB) {
++    return theA.Cost > theB.Cost;
++  });
++
++  // Join short checks, to keep the number of tasks in proportion to the threads.
++  const int64_t aMinCost =
++    std::max<int64_t>(16, aTotal / (OSD_ThreadPool::DefaultPool()->NbThreads() * 10 + 1));
++  std::vector<size_t> aStarts;
++  int64_t             aCost = aMinCost;
++  for (size_t anI = 0; anI < anItems.size(); ++anI)
++  {
++    if (aCost >= aMinCost)
++    {
++      aStarts.push_back(anI);
++      aCost = 0;
++    }
++    aCost += anItems[anI].Cost;
+   }
++  if (aStarts.empty())
++  {
++    return;
++  }
++  aStarts.push_back(anItems.size());
++
++  NCollection_Array1<NCollection_Array1<TopoDS_Shape>> aTasks(0, (int)aStarts.size() - 2);
++  for (Standard_Integer aTask = 0; aTask <= aTasks.Upper(); ++aTask)
++  {
++    const size_t aStart = aStarts[aTask], anEnd = aStarts[aTask + 1];
++    aTasks[aTask].Resize(0, (int)(anEnd - aStart) - 1, Standard_False);
++    for (size_t anI = aStart; anI < anEnd; ++anI)
++    {
++      aTasks[aTask][(int)(anI - aStart)] = myMap.FindKey(anItems[anI].Index);
++    }
++  }
++  BRepCheck_ParallelAnalyzer aParallelAnalyzer(aTasks, myMap);
++  OSD_Parallel::For(0, aTasks.Size(), aParallelAnalyzer);
+ }
+ 
+ //=================================================================================================
+ 
+ void BRepCheck_Analyzer::Perform()
+ {
++  if (myIsParallel)
++  {
++    PerformLongestFirst();
++    return;
++  }
++
+   const Standard_Integer        aMapSize     = myMap.Size();
+   const Standard_Integer        aMinTaskSize = 10;
+   const Handle(OSD_ThreadPool)& aThreadPool  = OSD_ThreadPool::DefaultPool();
+@@ -443,16 +581,24 @@
+ 
+ Standard_Boolean BRepCheck_Analyzer::IsValid(const TopoDS_Shape& S) const
+ {
+-  if (!myMap.FindFromKey(S).IsNull())
++  if (myIsParallel && S.IsEqual(myShape))
+   {
+-    BRepCheck_ListIteratorOfListOfStatus itl;
+-    itl.Initialize(myMap.FindFromKey(S)->Status());
+-    if (itl.Value() != BRepCheck_NoError)
+-    { // a voir
+-      return Standard_False;
+-    }
++    // The map has exactly the shapes that the recursion below would visit.
++    std::atomic<bool> isValid(true);
++    OSD_Parallel::For(1, myMap.Extent() + 1, [this, &isValid](const Standard_Integer theIndex) {
++      if (isValid.load(std::memory_order_relaxed) && !IsValidItself(myMap.FindKey(theIndex)))
++      {
++        isValid = false;
++      }
++    });
++    return isValid;
+   }
+ 
++  if (!IsValidItself(S))
++  {
++    return Standard_False;
++  }
++
+   for (TopoDS_Iterator theIterator(S); theIterator.More(); theIterator.Next())
+   {
+     if (!IsValid(theIterator.Value()))
+@@ -460,34 +606,30 @@
+       return Standard_False;
+     }
+   }
++  return Standard_True;
++}
+ 
++//=================================================================================================
++
++Standard_Boolean BRepCheck_Analyzer::IsValidItself(const TopoDS_Shape& S) const
++{
++  const Handle(BRepCheck_Result)& aResult = myMap.FindFromKey(S);
++  if (!aResult.IsNull() && aResult->Status().First() != BRepCheck_NoError)
++  {
++    return Standard_False;
++  }
++
+   switch (S.ShapeType())
+   {
+-    case TopAbs_EDGE: {
++    case TopAbs_EDGE:
+       return ValidSub(S, TopAbs_VERTEX);
+-    }
+-      //    break;
+-    case TopAbs_FACE: {
+-      Standard_Boolean valid = ValidSub(S, TopAbs_WIRE);
+-      valid                  = valid && ValidSub(S, TopAbs_EDGE);
+-      valid                  = valid && ValidSub(S, TopAbs_VERTEX);
+-      return valid;
+-    }
+-
+-      //    break;
+-    case TopAbs_SHELL:
+-      //    return ValidSub(S,TopAbs_FACE);
+-      break;
++    case TopAbs_FACE:
++      return ValidSub(S, TopAbs_WIRE) && ValidSub(S, TopAbs_EDGE) && ValidSub(S, TopAbs_VERTEX);
+     case TopAbs_SOLID:
+-      //    return ValidSub(S,TopAbs_EDGE);
+-      //    break;
+       return ValidSub(S, TopAbs_SHELL);
+-      break;
+     default:
+-      break;
++      return Standard_True;
+   }
+-
+-  return Standard_True;
+ }
+ 
+ //=================================================================================================
+@@ -501,18 +643,10 @@
+   {
+     //  for (TopExp_Explorer exp(S,SubType);exp.More(); exp.Next()) {
+     const Handle(BRepCheck_Result)& RV = myMap.FindFromKey(exp.Current());
+-    for (RV->InitContextIterator(); RV->MoreShapeInContext(); RV->NextShapeInContext())
+-    {
+-      if (RV->ContextualShape().IsSame(S))
+-      {
+-        break;
+-      }
+-    }
+-
+-    if (!RV->MoreShapeInContext())
++    if (!RV->IsStatusOnShape(S))
+       break;
+ 
+-    for (itl.Initialize(RV->StatusOnShape()); itl.More(); itl.Next())
++    for (itl.Initialize(RV->StatusOnShape(S)); itl.More(); itl.Next())
+     {
+       if (itl.Value() != BRepCheck_NoError)
+       {
+--- a/src/BRepCheck/BRepCheck_Analyzer.hxx
++++ b/src/BRepCheck/BRepCheck_Analyzer.hxx
+@@ -151,7 +151,18 @@
+     return myMap.FindFromKey(theSubS);
+   }
+ 
++  Standard_EXPORT ~BRepCheck_Analyzer();
++
+ private:
++  //! Returns the result object of a shape, or null for a compound.
++  Handle(BRepCheck_Result) Create(const TopoDS_Shape& theShape, const Standard_Boolean B) const;
++
++  //! Performs the checks on several threads, starting with the longest.
++  void PerformLongestFirst();
++
++  //! Returns true if the shape has no error, apart from errors of its sub-shapes.
++  Standard_Boolean IsValidItself(const TopoDS_Shape& S) const;
++
+   Standard_EXPORT void Put(const TopoDS_Shape& S, const Standard_Boolean Gctrl);
+ 
+   Standard_EXPORT void Perform();
+--- a/src/BRepCheck/BRepCheck_Edge.cxx
++++ b/src/BRepCheck/BRepCheck_Edge.cxx
+@@ -31,6 +31,8 @@
+ #include <Geom2d_Curve.hxx>
+ #include <Geom2dAdaptor.hxx>
+ #include <Geom2dAdaptor_Curve.hxx>
++#include <Geom_BezierCurve.hxx>
++#include <Geom_BSplineCurve.hxx>
+ #include <Geom_Curve.hxx>
+ #include <Geom_Plane.hxx>
+ #include <Geom_RectangularTrimmedSurface.hxx>
+@@ -73,8 +75,7 @@
+ {
+   if (!myMin)
+   {
+-    Handle(BRepCheck_HListOfStatus) aNewList = new BRepCheck_HListOfStatus();
+-    BRepCheck_ListOfStatus&         lst      = **myMap.Bound(myShape, aNewList);
++    BRepCheck_ListOfStatus lst;
+     myCref.Nullify();
+ 
+     // Existence et unicite d`une representation 3D
+@@ -163,8 +164,14 @@
+           // better transform C3d instead of transforming Surf upto C3d initial location,
+           // on transformed BSpline surface 'same parameter' may seem wrong
+           TopLoc_Location    L   = myShape.Location() * myCref->Location();
+-          Handle(Geom_Curve) C3d = Handle(Geom_Curve)::DownCast(
+-            myCref->Curve3D()->Transformed(/*myCref->Location()*/ L.Transformation()));
++          Handle(Geom_Curve) C3d = myCref->Curve3D();
++          // The identity doesn't change the poles of a spline, and copying them takes long.
++          if (!L.IsIdentity()
++              || (C3d->DynamicType() != STANDARD_TYPE(Geom_BSplineCurve)
++                  && C3d->DynamicType() != STANDARD_TYPE(Geom_BezierCurve)))
++          {
++            C3d = Handle(Geom_Curve)::DownCast(C3d->Transformed(L.Transformation()));
++          }
+           Standard_Boolean IsPeriodic = C3d->IsPeriodic();
+           Standard_Real    aPeriod    = RealLast();
+           if (IsPeriodic)
+@@ -246,10 +253,9 @@
+         }
+       }
+     }
+-    if (lst.IsEmpty())
+-    {
+-      lst.Append(BRepCheck_NoError);
+-    }
++    myMap.Bind(myShape,
++               lst.IsEmpty() ? NoErrorStatus()
++                             : Handle(BRepCheck_HListOfStatus)(new BRepCheck_HListOfStatus(lst)));
+     myMin = Standard_True;
+   }
+ }
+@@ -257,6 +263,13 @@
+ //=================================================================================================
+ 
+ void BRepCheck_Edge::InContext(const TopoDS_Shape& S)
++{
++  InContext(S, Standard_False);
++}
++
++//=================================================================================================
++
++void BRepCheck_Edge::InContext(const TopoDS_Shape& S, const Standard_Boolean theIsSubShape)
+ {
+   // Two faces can use this edge, and share the curve adaptor, which caches its last span.
+   Standard_Mutex::Sentry aLock(myMutex.get());
+@@ -265,27 +278,50 @@
+     return;
+   }
+ 
+-  Handle(BRepCheck_HListOfStatus) aHList = *myMap.Bound(S, new BRepCheck_HListOfStatus());
++  myMap.Bind(S, NoErrorStatus());
+ 
+-  BRepCheck_ListOfStatus& lst = *aHList;
++  BRepCheck_ListOfStatus aList;
++  try
++  {
++    checkInContext(S, theIsSubShape, aList);
++  }
++  catch (Standard_Failure const&)
++  {
++    // Keep the errors found so far. The caller adds BRepCheck_CheckFail to them.
++    myMap.Bind(S, new BRepCheck_HListOfStatus(aList));
++    throw;
++  }
++  if (!aList.IsEmpty())
++  {
++    myMap.Bind(S, new BRepCheck_HListOfStatus(aList));
++  }
++}
+ 
++//=================================================================================================
++
++void BRepCheck_Edge::checkInContext(const TopoDS_Shape&     S,
++                                    const Standard_Boolean  theIsSubShape,
++                                    BRepCheck_ListOfStatus& lst)
++{
+   Handle(BRep_TEdge)& TE  = *((Handle(BRep_TEdge)*)&myShape.TShape());
+   Standard_Real       Tol = BRep_Tool::Tolerance(TopoDS::Edge(myShape));
+ 
+   TopAbs_ShapeEnum styp = S.ShapeType();
+-  //  for (TopExp_Explorer exp(S,TopAbs_EDGE); exp.More(); exp.Next()) {
+-  TopExp_Explorer exp(S, TopAbs_EDGE);
+-  for (; exp.More(); exp.Next())
++  if (!theIsSubShape)
+   {
+-    if (exp.Current().IsSame(myShape))
++    TopExp_Explorer exp(S, TopAbs_EDGE);
++    for (; exp.More(); exp.Next())
+     {
+-      break;
++      if (exp.Current().IsSame(myShape))
++      {
++        break;
++      }
+     }
+-  }
+-  if (!exp.More())
+-  {
+-    BRepCheck::Add(lst, BRepCheck_SubshapeNotInShape);
+-    return;
++    if (!exp.More())
++    {
++      BRepCheck::Add(lst, BRepCheck_SubshapeNotInShape);
++      return;
++    }
+   }
+ 
+   switch (styp)
+@@ -502,7 +538,7 @@
+     case TopAbs_SOLID: {
+       // on verifie que l`edge est bien connectee 2 fois (pas de bord libre)
+       Standard_Integer nbconnection = 0;
+-      // TopExp_Explorer exp;
++      TopExp_Explorer exp;
+       for (exp.Init(S, TopAbs_FACE); exp.More(); exp.Next())
+       {
+         const TopoDS_Face& fac = TopoDS::Face(exp.Current());
+@@ -523,19 +559,11 @@
+       {
+         BRepCheck::Add(lst, BRepCheck_InvalidMultiConnexity);
+       }
+-      else
+-      {
+-        BRepCheck::Add(lst, BRepCheck_NoError);
+-      }
+     }
+     break;
+     default:
+       break;
+   }
+-  if (lst.IsEmpty())
+-  {
+-    lst.Append(BRepCheck_NoError);
+-  }
+ }
+ 
+ //=================================================================================================
+@@ -570,7 +598,12 @@
+ void BRepCheck_Edge::SetStatus(const BRepCheck_Status theStatus)
+ {
+   Standard_Mutex::Sentry aLock(myMutex.get());
+-  BRepCheck::Add(*myMap(myShape), theStatus);
++  Handle(BRepCheck_HListOfStatus)& aList = myMap(myShape);
++  if (aList == NoErrorStatus())
++  {
++    aList = new BRepCheck_HListOfStatus(*aList);
++  }
++  BRepCheck::Add(*aList, theStatus);
+ }
+ 
+ //=================================================================================================
+--- a/src/BRepCheck/BRepCheck_Edge.hxx
++++ b/src/BRepCheck/BRepCheck_Edge.hxx
+@@ -36,6 +36,11 @@
+ 
+   Standard_EXPORT void InContext(const TopoDS_Shape& ContextShape) Standard_OVERRIDE;
+ 
++  //! Checks the edge in <ContextShape>. Set <theIsSubShape> when it was found by exploring that
++  //! shape, to avoid exploring it again.
++  Standard_EXPORT void InContext(const TopoDS_Shape&    ContextShape,
++                                 const Standard_Boolean theIsSubShape);
++
+   Standard_EXPORT void Minimum() Standard_OVERRIDE;
+ 
+   Standard_EXPORT void Blind() Standard_OVERRIDE;
+@@ -66,6 +71,12 @@
+   DEFINE_STANDARD_RTTIEXT(BRepCheck_Edge, BRepCheck_Result)
+ 
+ private:
++  //! Adds the errors of the edge in <theContext> to <theStatus>.
++  void checkInContext(const TopoDS_Shape&     theContext,
++                      const Standard_Boolean  theIsSubShape,
++                      BRepCheck_ListOfStatus& theStatus);
++
++private:
+   Handle(BRep_CurveRepresentation) myCref;
+   Handle(Adaptor3d_Curve)          myHCurve;
+   Standard_Boolean                 myGctrl;
+--- a/src/BRepCheck/BRepCheck_Result.cxx
++++ b/src/BRepCheck/BRepCheck_Result.cxx
+@@ -33,6 +33,19 @@
+ 
+ //=================================================================================================
+ 
++const Handle(BRepCheck_HListOfStatus)& BRepCheck_Result::NoErrorStatus()
++{
++  static const Handle(BRepCheck_HListOfStatus)& THE_LIST = []() -> const auto& {
++    const auto* aList = new Handle(BRepCheck_HListOfStatus)(new BRepCheck_HListOfStatus());
++    (*aList)->Append(BRepCheck_NoError);
++    (*aList)->SetPermanent();
++    return *aList;
++  }();
++  return THE_LIST;
++}
++
++//=================================================================================================
++
+ void BRepCheck_Result::Init(const TopoDS_Shape& S)
+ {
+   myShape = S;
+@@ -48,7 +61,7 @@
+ {
+   Standard_Mutex::Sentry          aLock(myMutex.get());
+   Handle(BRepCheck_HListOfStatus) aList;
+-  if (!myMap.Find(S, aList))
++  if (!myMap.Find(S, aList) || aList == NoErrorStatus())
+   {
+     aList = new BRepCheck_HListOfStatus();
+     myMap.Bind(S, aList);
+--- a/src/BRepCheck/BRepCheck_Result.hxx
++++ b/src/BRepCheck/BRepCheck_Result.hxx
+@@ -75,6 +75,10 @@
+ protected:
+   Standard_EXPORT BRepCheck_Result();
+ 
++  //! Returns the list with BRepCheck_NoError alone that shapes without errors share.
++  //! Nothing may change it.
++  Standard_EXPORT static const Handle(NCollection_Shared<BRepCheck_ListOfStatus>)& NoErrorStatus();
++
+ protected:
+   TopoDS_Shape                         myShape;
+   Standard_Boolean                     myMin;
+--- a/src/BRepCheck/BRepCheck_Vertex.cxx
++++ b/src/BRepCheck/BRepCheck_Vertex.cxx
+@@ -51,9 +51,7 @@
+   if (!myMin)
+   {
+     // checks the existence of a point 3D
+-    Handle(BRepCheck_HListOfStatus) aNewList = new BRepCheck_HListOfStatus();
+-    BRepCheck_ListOfStatus&         lst      = **myMap.Bound(myShape, aNewList);
+-    lst.Append(BRepCheck_NoError);
++    myMap.Bind(myShape, NoErrorStatus());
+     myMin = Standard_True;
+   }
+ }
+@@ -62,33 +60,65 @@
+ 
+ void BRepCheck_Vertex::InContext(const TopoDS_Shape& S)
+ {
+-  Handle(BRepCheck_HListOfStatus) aHList;
++  InContext(S, Standard_False);
++}
++
++//=================================================================================================
++
++void BRepCheck_Vertex::InContext(const TopoDS_Shape& S, const Standard_Boolean theIsSubShape)
++{
+   {
+     Standard_Mutex::Sentry aLock(myMutex.get());
+     if (myMap.IsBound(S))
+     {
+       return;
+     }
+-
+-    Handle(BRepCheck_HListOfStatus) aNewList = new BRepCheck_HListOfStatus();
+-    aHList                                   = *myMap.Bound(S, aNewList);
++    myMap.Bind(S, NoErrorStatus());
+   }
+-  BRepCheck_ListOfStatus& lst = *aHList;
+ 
+-  TopExp_Explorer exp(S, TopAbs_VERTEX);
+-  for (; exp.More(); exp.Next())
++  // The status of a type without checks is an empty list.
++  BRepCheck_ListOfStatus aList;
++  try
+   {
+-    if (exp.Current().IsSame(myShape))
+-    {
+-      break;
+-    }
++    checkInContext(S, theIsSubShape, aList);
+   }
+-  if (!exp.More())
++  catch (Standard_Failure const&)
+   {
+-    BRepCheck::Add(lst, BRepCheck_SubshapeNotInShape);
+-    return; // leaves
++    // Keep the errors found so far. The caller adds BRepCheck_CheckFail to them.
++    Standard_Mutex::Sentry aLock(myMutex.get());
++    myMap.Bind(S, new BRepCheck_HListOfStatus(aList));
++    throw;
++  }
++  if (!aList.IsEmpty() || (S.ShapeType() != TopAbs_EDGE && S.ShapeType() != TopAbs_FACE))
++  {
++    Standard_Mutex::Sentry aLock(myMutex.get());
++    myMap.Bind(S, new BRepCheck_HListOfStatus(aList));
+   }
++}
+ 
++//=================================================================================================
++
++void BRepCheck_Vertex::checkInContext(const TopoDS_Shape&     S,
++                                      const Standard_Boolean  theIsSubShape,
++                                      BRepCheck_ListOfStatus& lst)
++{
++  if (!theIsSubShape)
++  {
++    TopExp_Explorer exp(S, TopAbs_VERTEX);
++    for (; exp.More(); exp.Next())
++    {
++      if (exp.Current().IsSame(myShape))
++      {
++        break;
++      }
++    }
++    if (!exp.More())
++    {
++      BRepCheck::Add(lst, BRepCheck_SubshapeNotInShape);
++      return; // leaves
++    }
++  }
++
+   Handle(BRep_TVertex)& TV   = *((Handle(BRep_TVertex)*)&myShape.TShape());
+   const gp_Pnt&         prep = TV->Pnt();
+   gp_Pnt                Controlp;
+@@ -232,10 +262,6 @@
+         }
+         itcr.Next();
+       }
+-      if (lst.IsEmpty())
+-      {
+-        lst.Append(BRepCheck_NoError);
+-      }
+       break;
+     }
+     case TopAbs_FACE: {
+@@ -264,10 +290,6 @@
+         }
+         itpr.Next();
+       }
+-      if (lst.IsEmpty())
+-      {
+-        lst.Append(BRepCheck_NoError);
+-      }
+       break;
+     }
+     default: {
+--- a/src/BRepCheck/BRepCheck_Vertex.hxx
++++ b/src/BRepCheck/BRepCheck_Vertex.hxx
+@@ -35,6 +35,11 @@
+ 
+   Standard_EXPORT void InContext(const TopoDS_Shape& ContextShape) Standard_OVERRIDE;
+ 
++  //! Checks the vertex in <ContextShape>. Set <theIsSubShape> when it was found by exploring that
++  //! shape, to avoid exploring it again.
++  Standard_EXPORT void InContext(const TopoDS_Shape&    ContextShape,
++                                 const Standard_Boolean theIsSubShape);
++
+   Standard_EXPORT void Minimum() Standard_OVERRIDE;
+ 
+   Standard_EXPORT void Blind() Standard_OVERRIDE;
+@@ -43,8 +48,11 @@
+ 
+   DEFINE_STANDARD_RTTIEXT(BRepCheck_Vertex, BRepCheck_Result)
+ 
+-protected:
+ private:
++  //! Adds the errors of the vertex in <theContext> to <theStatus>.
++  void checkInContext(const TopoDS_Shape&     theContext,
++                      const Standard_Boolean  theIsSubShape,
++                      BRepCheck_ListOfStatus& theStatus);
+ };
+ 
+ #endif // _BRepCheck_Vertex_HeaderFile
+--- a/src/BRepClass/BRepClass_FaceExplorer.cxx
++++ b/src/BRepClass/BRepClass_FaceExplorer.cxx
+@@ -39,6 +39,7 @@
+       myCurEdgePar(Probing_Start),
+       myMaxTolerance(0.1),
+       myUseBndBox(Standard_False),
++      myMapVE(NULL),
+       myUMin(Precision::Infinite()),
+       myUMax(-Precision::Infinite()),
+       myVMin(Precision::Infinite()),
+@@ -292,8 +293,16 @@
+ void BRepClass_FaceExplorer::InitEdges()
+ {
+   myEExplorer.Init(myWExplorer.Current(), TopAbs_EDGE);
+-  myMapVE.Clear();
+-  TopExp::MapShapesAndAncestors(myWExplorer.Current(), TopAbs_VERTEX, TopAbs_EDGE, myMapVE);
++  // One explorer classifies many points of its face, so keep the map of each wire.
++  const TopoDS_Shape& aWire = myWExplorer.Current();
++  myMapVE                   = myMapsVE.Seek(aWire);
++  if (myMapVE == NULL)
++  {
++    TopTools_IndexedDataMapOfShapeListOfShape* aMap =
++      myMapsVE.Bound(aWire, TopTools_IndexedDataMapOfShapeListOfShape());
++    TopExp::MapShapesAndAncestors(aWire, TopAbs_VERTEX, TopAbs_EDGE, *aMap);
++    myMapVE = aMap;
++  }
+ }
+ 
+ //=================================================================================================
+@@ -310,7 +319,7 @@
+   E.Edge() = TopoDS::Edge(myEExplorer.Current());
+   E.Face() = myFace;
+   Or       = E.Edge().Orientation();
+-  E.SetNextEdge(myMapVE);
++  E.SetNextEdge(*myMapVE);
+   E.SetMaxTolerance(myMaxTolerance);
+   E.SetUseBndBox(myUseBndBox);
+ }
+--- a/src/BRepClass/BRepClass_FaceExplorer.hxx
++++ b/src/BRepClass/BRepClass_FaceExplorer.hxx
+@@ -19,6 +19,7 @@
+ 
+ #include <Standard.hxx>
+ #include <Standard_DefineAlloc.hxx>
++#include <NCollection_DataMap.hxx>
+ #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
+ 
+ #include <TopAbs_Orientation.hxx>
+@@ -115,7 +116,9 @@
+   Standard_Real                             myCurEdgePar;
+   Standard_Real                             myMaxTolerance;
+   Standard_Boolean                          myUseBndBox;
+-  TopTools_IndexedDataMapOfShapeListOfShape myMapVE;
++  //! Edges at each vertex, for each oriented wire visited so far.
++  NCollection_DataMap<TopoDS_Shape, TopTools_IndexedDataMapOfShapeListOfShape> myMapsVE;
++  const TopTools_IndexedDataMapOfShapeListOfShape*                             myMapVE;
+ 
+   Standard_Real myUMin;
+   Standard_Real myUMax;
+--- a/src/BRepClass3d/BRepClass3d_SClassifier.cxx
++++ b/src/BRepClass3d/BRepClass3d_SClassifier.cxx
+@@ -153,6 +153,10 @@
+               TopoDS_Shape               aLocalShape   = aSE.CurrentFace();
+               TopoDS_Face                CurFace       = TopoDS::Face(aLocalShape);
+               IntCurvesFace_Intersector& Intersector3d = aSE.Intersector(CurFace);
++              if (Intersector3d.IsOut(aLin))
++              {
++                continue;
++              }
+               Intersector3d.Perform(aLin, -RealLast(), parmin);
+ 
+               if (Intersector3d.IsDone())
+@@ -353,6 +357,11 @@
+             TopoDS_Shape               aLocalShape   = SolidExplorer.CurrentFace();
+             TopoDS_Face                f             = TopoDS::Face(aLocalShape);
+             IntCurvesFace_Intersector& Intersector3d = SolidExplorer.Intersector(f);
++            // A repeated search can start with a point that is ON, and ends at the next face.
++            if (myState != 2 && Intersector3d.IsOut(L))
++            {
++              continue;
++            }
+ 
+             // Prolong segment, since there are cases when
+             // the intersector does not find intersection points with the original
+--- a/src/BRepClass3d/BRepClass3d_SolidExplorer.cxx
++++ b/src/BRepClass3d/BRepClass3d_SolidExplorer.cxx
+@@ -20,7 +20,6 @@
+ //  Modified by skv - Thu Sep  4 12:29:30 2003 OCC578
+ 
+ //-- Process the case of a hole!!
+-#define REJECTION 1
+ 
+ //-- To printf on NT
+ 
+@@ -261,9 +260,9 @@
+     dv = 1e-12;
+   Standard_Boolean IsNotUper = !surf->IsUPeriodic(), IsNotVper = !surf->IsVPeriodic();
+   Standard_Integer NbPntCalc = 0;
+-  if (myMapOfInter.IsBound(Face))
++  if (myTools.IsBound(Face))
+   {
+-    void*            ptr      = (void*)(myMapOfInter.Find(Face));
++    void*            ptr      = (void*)(&Intersector(Face));
+     Standard_Boolean IsInside = Standard_True;
+     if (IsNotUper)
+     {
+@@ -519,14 +518,11 @@
+         if (aClass.PerformInfinitePoint() == TopAbs_IN)
+         {
+           aRestr = Standard_False;
+-          if (myMapOfInter.IsBound(face))
++          if (FaceTool* aTool = myTools.ChangeSeek(face))
+           {
+-            myMapOfInter.UnBind(face);
+-            void* ptr = (void*)(new IntCurvesFace_Intersector(face,
+-                                                              Precision::Confusion(),
+-                                                              aRestr,
+-                                                              Standard_False));
+-            myMapOfInter.Bind(face, ptr);
++            aTool->Face = face;
++            aTool->Tool =
++              new IntCurvesFace_Intersector(face, Precision::Confusion(), aRestr, Standard_False);
+           }
+         }
+         else
+@@ -855,17 +851,7 @@
+ 
+ void BRepClass3d_SolidExplorer::Destroy()
+ {
+-  BRepClass3d_DataMapIteratorOfMapOfInter iter(myMapOfInter);
+-  for (; iter.More(); iter.Next())
+-  {
+-    void* ptr = iter.Value();
+-    if (ptr)
+-    {
+-      delete (IntCurvesFace_Intersector*)ptr;
+-      myMapOfInter.ChangeFind(iter.Key()) = NULL;
+-    }
+-  }
+-  myMapOfInter.Clear();
++  myTools.Clear();
+ }
+ 
+ //=================================================================================================
+@@ -878,32 +864,17 @@
+   myShape       = S;
+   myFirstFace   = 0;
+   myParamOnEdge = 0.512345;
+-  //-- Exploring of the Map and removal of allocated objects
+-
+-  BRepClass3d_DataMapIteratorOfMapOfInter iter(myMapOfInter);
+-  for (; iter.More(); iter.Next())
+-  {
+-    void* ptr = iter.Value();
+-    if (ptr)
+-    {
+-      delete (IntCurvesFace_Intersector*)ptr;
+-      myMapOfInter.ChangeFind(iter.Key()) = NULL;
+-    }
+-  }
++  myTools.Clear();
+ 
+-  myMapOfInter.Clear();
+-
+   myReject = Standard_True; //-- case of infinite solid (without any face)
+ 
+   TopExp_Explorer Expl;
+   for (Expl.Init(S, TopAbs_FACE); Expl.More(); Expl.Next())
+   {
+-    const TopoDS_Face Face = TopoDS::Face(Expl.Current());
+-    void*             ptr  = (void*)(new IntCurvesFace_Intersector(Face,
+-                                                      Precision::Confusion(),
+-                                                      Standard_True,
+-                                                      Standard_False));
+-    myMapOfInter.Bind(Face, ptr);
++    // Classifying a point usually needs a few faces only, so Intersector() creates the tools.
++    // Keep the orientation of the face, because callers can ask for it with another one.
++    const TopoDS_Face& aFace = TopoDS::Face(Expl.Current());
++    myTools.Bind(aFace, FaceTool{aFace, Handle(IntCurvesFace_Intersector)()});
+     myReject = Standard_False; //-- at least one face in the solid
+   }
+ 
+@@ -914,9 +885,7 @@
+   }
+ #endif
+ 
+-#if REJECTION
+-  BRepBndLib::Add(myShape, myBox);
+-#endif
++  myBox.SetVoid();
+ 
+   // since the internal/external parts should be avoided in tree filler,
+   // there is no need to add these parts in the EV map as well
+@@ -1099,15 +1068,25 @@
+ 
+ IntCurvesFace_Intersector& BRepClass3d_SolidExplorer::Intersector(const TopoDS_Face& F) const
+ {
+-  void*                      ptr  = (void*)(myMapOfInter.Find(F));
+-  IntCurvesFace_Intersector& curr = (*((IntCurvesFace_Intersector*)ptr));
+-  return curr;
++  FaceTool& aTool = myTools.ChangeFind(F);
++  if (aTool.Tool.IsNull())
++  {
++    aTool.Tool = new IntCurvesFace_Intersector(aTool.Face,
++                                               Precision::Confusion(),
++                                               Standard_True,
++                                               Standard_False);
++  }
++  return *aTool.Tool;
+ }
+ 
+ //=================================================================================================
+ 
+ const Bnd_Box& BRepClass3d_SolidExplorer::Box() const
+ {
++  if (myBox.IsVoid() && !myShape.IsNull())
++  {
++    BRepBndLib::Add(myShape, myBox);
++  }
+   return (myBox);
+ }
+ 
+--- a/src/BRepClass3d/BRepClass3d_SolidExplorer.hxx
++++ b/src/BRepClass3d/BRepClass3d_SolidExplorer.hxx
+@@ -20,14 +20,15 @@
+ #include <Bnd_Box.hxx>
+ #include <BRepAdaptor_Surface.hxx>
+ #include <BRepClass3d_BndBoxTree.hxx>
+-#include <BRepClass3d_MapOfInter.hxx>
++#include <NCollection_DataMap.hxx>
+ #include <TopAbs_State.hxx>
+ #include <TopExp_Explorer.hxx>
++#include <TopoDS_Face.hxx>
+ #include <TopoDS_Shape.hxx>
+ #include <TopTools_IndexedMapOfShape.hxx>
++#include <TopTools_ShapeMapHasher.hxx>
+ 
+ class gp_Pnt;
+-class TopoDS_Face;
+ class gp_Vec;
+ class TopoDS_Shell;
+ class gp_Lin;
+@@ -195,14 +196,24 @@
+                                                const gp_Pnt2d&                    theP2d) const;
+ 
+ private:
+-  Bnd_Box                    myBox;
++  //! Intersection tool of a face, created by the first call of Intersector().
++  struct FaceTool
++  {
++    TopoDS_Face                       Face; //!< with its orientation in the solid
++    Handle(IntCurvesFace_Intersector) Tool;
++  };
++
++  typedef NCollection_DataMap<TopoDS_Shape, FaceTool, TopTools_ShapeMapHasher> MapOfFaceTool;
++
++private:
++  mutable Bnd_Box            myBox; //!< filled by the first call of Box()
+   TopoDS_Shape               myShape;
+   Standard_Boolean           myReject;
+   Standard_Integer           myFirstFace;
+   Standard_Real              myParamOnEdge;
+   TopExp_Explorer            myShellExplorer;
+   TopExp_Explorer            myFaceExplorer;
+-  BRepClass3d_MapOfInter     myMapOfInter;
++  mutable MapOfFaceTool      myTools;
+   BRepClass3d_BndBoxTree     myTree;
+   TopTools_IndexedMapOfShape myMapEV;
+ };
+--- a/src/BRepTopAdaptor/BRepTopAdaptor_TopolTool.cxx
++++ b/src/BRepTopAdaptor/BRepTopAdaptor_TopolTool.cxx
+@@ -86,13 +86,6 @@
+   myNbSamplesU = -1;
+   myS          = S;
+   myCurves.Clear();
+-  TopExp_Explorer ex(myFace, TopAbs_EDGE);
+-  for (; ex.More(); ex.Next())
+-  {
+-    Handle(BRepAdaptor_Curve2d) aCurve =
+-      new BRepAdaptor_Curve2d(BRepAdaptor_Curve2d(TopoDS::Edge(ex.Current()), myFace));
+-    myCurves.Append(aCurve);
+-  }
+   myCIterator = TColStd_ListIteratorOfListOfTransient();
+ }
+ 
+@@ -111,6 +104,14 @@
+ 
+ void BRepTopAdaptor_TopolTool::Init()
+ {
++  // Classification and sampling don't iterate the boundary, so its curves are built here.
++  if (myCurves.IsEmpty() && !myFace.IsNull())
++  {
++    for (TopExp_Explorer ex(myFace, TopAbs_EDGE); ex.More(); ex.Next())
++    {
++      myCurves.Append(new BRepAdaptor_Curve2d(TopoDS::Edge(ex.Current()), myFace));
++    }
++  }
+   myCIterator.Initialize(myCurves);
+ }
+ 
+--- a/src/ChFi3d/ChFi3d.cxx
++++ b/src/ChFi3d/ChFi3d.cxx
+@@ -33,6 +33,13 @@
+ 
+ static void Correct2dPoint(const TopoDS_Face& theF, gp_Pnt2d& theP2d);
+ 
++// Number of points used to sample a face.
++static Standard_Integer NbFaceSamples(const TopoDS_Face& theFace)
++{
++  BRepTopAdaptor_TopolTool aTool(new BRepAdaptor_Surface(theFace));
++  return aTool.NbSamples();
++}
++
+ //
+ 
+ //=================================================================================================
+@@ -203,24 +210,21 @@
+   if (aSurf1.IsNull() || aSurf2.IsNull())
+     return Standard_False;
+ 
+-  // Computation of the number of samples on the edge.
+-  BRepAdaptor_Surface              aBAS1(theFace1);
+-  BRepAdaptor_Surface              aBAS2(theFace2);
+-  Handle(BRepAdaptor_Surface)      aBAHS1      = new BRepAdaptor_Surface(aBAS1);
+-  Handle(BRepAdaptor_Surface)      aBAHS2      = new BRepAdaptor_Surface(aBAS2);
+-  Handle(BRepTopAdaptor_TopolTool) aTool1      = new BRepTopAdaptor_TopolTool(aBAHS1);
+-  Handle(BRepTopAdaptor_TopolTool) aTool2      = new BRepTopAdaptor_TopolTool(aBAHS2);
+-  Standard_Integer                 aNbSamples1 = aTool1->NbSamples();
+-  Standard_Integer                 aNbSamples2 = aTool2->NbSamples();
+-  Standard_Integer                 aNbSamples  = Max(aNbSamples1, aNbSamples2);
+-
+-  // Computation of the continuity.
++  // Computation of the continuity. The first sample is at the start of the edge for any number of
++  // samples, so sharp edges are rejected before the boundaries of both faces are traversed.
+   Standard_Real    aPar;
+-  Standard_Real    aDelta = (aLast - aFirst) / (aNbSamples - 1);
++  Standard_Real    aDelta     = 0.;
++  Standard_Integer aNbSamples = 2;
+   Standard_Integer i, nbNotDone = 0;
+ 
+   for (i = 1, aPar = aFirst; i <= aNbSamples; i++, aPar += aDelta)
+   {
++    if (i == 2)
++    {
++      aNbSamples = Max(NbFaceSamples(theFace1), NbFaceSamples(theFace2));
++      aDelta     = (aLast - aFirst) / (aNbSamples - 1);
++      aPar       = aFirst + aDelta;
++    }
+     if (i == aNbSamples)
+       aPar = aLast;
+ 
+--- a/src/IntCurvesFace/IntCurvesFace_Intersector.cxx
++++ b/src/IntCurvesFace/IntCurvesFace_Intersector.cxx
+@@ -38,6 +38,9 @@
+ #include <BRep_Tool.hxx>
+ #include <TopoDS.hxx>
+ #include <GeomAPI_ProjectPointOnCurve.hxx>
++#include <Geom_BSplineSurface.hxx>
++#include <Geom_BezierSurface.hxx>
++#include <TColgp_Array2OfPnt.hxx>
+ 
+ IMPLEMENT_STANDARD_RTTIEXT(IntCurvesFace_Intersector, Standard_Transient)
+ 
+@@ -129,6 +132,8 @@
+       done(Standard_False),
+       myReady(Standard_False),
+       nbpnt(0),
++      myNbSamplesU(-1),
++      myNbSamplesV(0),
+       myUseBoundTol(UseBToler),
+       myIsParallel(Standard_False)
+ {
+@@ -138,79 +143,152 @@
+   Hsurface    = new BRepAdaptor_Surface(surface);
+   myTopolTool = new BRepTopAdaptor_TopolTool(Hsurface);
+ 
+-  GeomAbs_SurfaceType SurfaceType = Adaptor3d_HSurfaceTool::GetType(Hsurface);
+-  if ((SurfaceType != GeomAbs_Plane) && (SurfaceType != GeomAbs_Cylinder)
+-      && (SurfaceType != GeomAbs_Cone) && (SurfaceType != GeomAbs_Sphere)
+-      && (SurfaceType != GeomAbs_Torus))
++  const GeomAbs_SurfaceType aType = Adaptor3d_HSurfaceTool::GetType(Hsurface);
++  if (aType == GeomAbs_Plane || aType == GeomAbs_Cylinder || aType == GeomAbs_Cone
++      || aType == GeomAbs_Sphere || aType == GeomAbs_Torus)
+   {
+-    Standard_Integer nbsu, nbsv;
+-    Standard_Real    U0, V0, U1, V1;
+-    U0 = Hsurface->FirstUParameter();
+-    U1 = Hsurface->LastUParameter();
+-    V0 = Hsurface->FirstVParameter();
+-    V1 = Hsurface->LastVParameter();
+-    //
+-    nbsu = myTopolTool->NbSamplesU();
+-    nbsv = myTopolTool->NbSamplesV();
+-    //
+-    Standard_Real aURes = Hsurface->UResolution(1.0);
+-    Standard_Real aVRes = Hsurface->VResolution(1.0);
++    myReady      = Standard_True;
++    myNbSamplesU = 0;
++  }
++}
+ 
+-    // Checking correlation between number of samples and length of the face along each axis
+-    const Standard_Real    aTresh       = 100.0;
+-    Standard_Integer       aMinSamples  = 20;
+-    const Standard_Integer aMaxSamples  = 40;
+-    const Standard_Integer aMaxSamples2 = aMaxSamples * aMaxSamples;
+-    Standard_Real          dU           = (U1 - U0) / aURes;
+-    Standard_Real          dV           = (V1 - V0) / aVRes;
+-    if (nbsu < aMinSamples)
+-      nbsu = aMinSamples;
+-    if (nbsv < aMinSamples)
+-      nbsv = aMinSamples;
+-    if (nbsu > aMaxSamples)
+-      nbsu = aMaxSamples;
+-    if (nbsv > aMaxSamples)
+-      nbsv = aMaxSamples;
++//=================================================================================================
+ 
+-    if (dU > Precision::Confusion() && dV > Precision::Confusion())
++Standard_Boolean IntCurvesFace_Intersector::IsReady() const
++{
++  if (myNbSamplesU >= 0)
++  {
++    return myReady;
++  }
++  myNbSamplesU = 0;
++
++  Standard_Integer nbsu, nbsv;
++  Standard_Real    U0, V0, U1, V1;
++  U0 = Hsurface->FirstUParameter();
++  U1 = Hsurface->LastUParameter();
++  V0 = Hsurface->FirstVParameter();
++  V1 = Hsurface->LastVParameter();
++  //
++  nbsu = myTopolTool->NbSamplesU();
++  nbsv = myTopolTool->NbSamplesV();
++  //
++  Standard_Real aURes = Hsurface->UResolution(1.0);
++  Standard_Real aVRes = Hsurface->VResolution(1.0);
++
++  // Checking correlation between number of samples and length of the face along each axis
++  const Standard_Real    aTresh       = 100.0;
++  Standard_Integer       aMinSamples  = 20;
++  const Standard_Integer aMaxSamples  = 40;
++  const Standard_Integer aMaxSamples2 = aMaxSamples * aMaxSamples;
++  Standard_Real          dU           = (U1 - U0) / aURes;
++  Standard_Real          dV           = (V1 - V0) / aVRes;
++  if (nbsu < aMinSamples)
++    nbsu = aMinSamples;
++  if (nbsv < aMinSamples)
++    nbsv = aMinSamples;
++  if (nbsu > aMaxSamples)
++    nbsu = aMaxSamples;
++  if (nbsv > aMaxSamples)
++    nbsv = aMaxSamples;
++
++  if (dU > Precision::Confusion() && dV > Precision::Confusion())
++  {
++    if (Max(dU, dV) > Min(dU, dV) * aTresh)
+     {
+-      if (Max(dU, dV) > Min(dU, dV) * aTresh)
++      aMinSamples = 10;
++      nbsu        = (Standard_Integer)(Sqrt(dU / dV) * aMaxSamples);
++      if (nbsu < aMinSamples)
++        nbsu = aMinSamples;
++      nbsv = aMaxSamples2 / nbsu;
++      if (nbsv < aMinSamples)
+       {
+-        aMinSamples = 10;
+-        nbsu        = (Standard_Integer)(Sqrt(dU / dV) * aMaxSamples);
+-        if (nbsu < aMinSamples)
+-          nbsu = aMinSamples;
+-        nbsv = aMaxSamples2 / nbsu;
+-        if (nbsv < aMinSamples)
+-        {
+-          nbsv = aMinSamples;
+-          nbsu = aMaxSamples2 / aMinSamples;
+-        }
++        nbsv = aMinSamples;
++        nbsu = aMaxSamples2 / aMinSamples;
+       }
+     }
+-    else
+-    {
+-      return; // surface has no extension along one of directions
+-    }
++  }
++  else
++  {
++    return Standard_False; // surface has no extension along one of directions
++  }
+ 
+-    Standard_Integer NbUOnS = Hsurface->NbUIntervals(GeomAbs_C2);
+-    Standard_Integer NbVOnS = Hsurface->NbVIntervals(GeomAbs_C2);
++  myNbSamplesU = nbsu;
++  myNbSamplesV = nbsv;
++  myReady      = Standard_True;
++  return Standard_True;
++}
+ 
+-    if (NbUOnS > 1 || NbVOnS > 1)
++//=================================================================================================
++
++void IntCurvesFace_Intersector::BuildPolyhedron() const
++{
++  if (myPolyhedron || !IsReady() || myNbSamplesU == 0)
++  {
++    return;
++  }
++  if (Hsurface->NbUIntervals(GeomAbs_C2) > 1 || Hsurface->NbVIntervals(GeomAbs_C2) > 1)
++  {
++    Handle(TColStd_HArray1OfReal) UPars, VPars;
++    ComputeSamplePars(Hsurface, myNbSamplesU, myNbSamplesV, UPars, VPars);
++    myPolyhedron.reset(new IntCurveSurface_ThePolyhedronOfHInter(Hsurface,
++                                                                 UPars->ChangeArray1(),
++                                                                 VPars->ChangeArray1()));
++  }
++  else
++  {
++    myPolyhedron.reset(new IntCurveSurface_ThePolyhedronOfHInter(Hsurface,
++                                                                 myNbSamplesU,
++                                                                 myNbSamplesV,
++                                                                 Hsurface->FirstUParameter(),
++                                                                 Hsurface->FirstVParameter(),
++                                                                 Hsurface->LastUParameter(),
++                                                                 Hsurface->LastVParameter()));
++  }
++}
++
++//=================================================================================================
++
++Standard_Boolean IntCurvesFace_Intersector::IsOut(const gp_Lin& L) const
++{
++  const GeomAbs_SurfaceType aType = Hsurface->GetType();
++  if (aType != GeomAbs_BSplineSurface && aType != GeomAbs_BezierSurface)
++  {
++    return Standard_False;
++  }
++  if (!myHull)
++  {
++    // A spline surface lies inside the convex hull of its control points.
++    TColgp_Array2OfPnt aPoles(1, Hsurface->NbUPoles(), 1, Hsurface->NbVPoles());
++    if (aType == GeomAbs_BSplineSurface)
+     {
+-      Handle(TColStd_HArray1OfReal) UPars, VPars;
+-      ComputeSamplePars(Hsurface, nbsu, nbsv, UPars, VPars);
+-      myPolyhedron.reset(new IntCurveSurface_ThePolyhedronOfHInter(Hsurface,
+-                                                                   UPars->ChangeArray1(),
+-                                                                   VPars->ChangeArray1()));
++      Hsurface->BSpline()->Poles(aPoles);
+     }
+     else
+     {
+-      myPolyhedron.reset(
+-        new IntCurveSurface_ThePolyhedronOfHInter(Hsurface, nbsu, nbsv, U0, V0, U1, V1));
++      Hsurface->Bezier()->Poles(aPoles);
++    }
++    myHull.reset(new Bnd_Box());
++    for (TColgp_Array2OfPnt::Iterator aPole(aPoles); aPole.More(); aPole.Next())
++    {
++      myHull->Add(aPole.Value());
++    }
++    // The margin exceeds the tolerance of the intersection and of the face.
++    myHull->Enlarge(Tol + BRep_Tool::Tolerance(face) + 0.001 * Sqrt(myHull->SquareExtent()));
++
++    // Beyond its knots the surface is extrapolated, and leaves the hull.
++    Standard_Real   aU0, aU1, aV0, aV1;
++    TopLoc_Location aLocation;
++    BRep_Tool::Surface(face, aLocation)->Bounds(aU0, aU1, aV0, aV1);
++    if ((!Hsurface->IsUPeriodic()
++         && (Hsurface->FirstUParameter() < aU0 || Hsurface->LastUParameter() > aU1))
++        || (!Hsurface->IsVPeriodic()
++            && (Hsurface->FirstVParameter() < aV0 || Hsurface->LastVParameter() > aV1)))
++    {
++      myHull->SetWhole();
+     }
+   }
+-  myReady = Standard_True;
++  // Perform() reports a face without extension as not done, and the caller has to see that.
++  return myHull->IsOut(L) && IsReady();
+ }
+ 
+ //=================================================================================================
+@@ -355,7 +433,7 @@
+                                         const Standard_Real ParMax)
+ {
+   done = Standard_False;
+-  if (!myReady)
++  if (!IsReady())
+   {
+     return;
+   }
+@@ -371,6 +449,7 @@
+   Standard_Real             parinf = ParMin;
+   Standard_Real             parsup = ParMax;
+   //
++  BuildPolyhedron();
+   if (!myPolyhedron)
+   {
+     HICS.Perform(HLL, Hsurface);
+@@ -446,7 +525,7 @@
+                                         const Standard_Real            ParMax)
+ {
+   done = Standard_False;
+-  if (!myReady)
++  if (!IsReady())
+   {
+     return;
+   }
+@@ -462,6 +541,7 @@
+   Standard_Real parinf = ParMin;
+   Standard_Real parsup = ParMax;
+ 
++  BuildPolyhedron();
+   if (!myPolyhedron)
+   {
+     HICS.Perform(HCu, Hsurface);
+@@ -499,6 +579,7 @@
+ //============================================================================
+ Bnd_Box IntCurvesFace_Intersector::Bounding() const
+ {
++  BuildPolyhedron();
+   if (myPolyhedron)
+   {
+     return myPolyhedron->Bounding();
+--- a/src/IntCurvesFace/IntCurvesFace_Intersector.hxx
++++ b/src/IntCurvesFace/IntCurvesFace_Intersector.hxx
+@@ -127,6 +127,10 @@
+ 
+   Standard_EXPORT Bnd_Box Bounding() const;
+ 
++  //! Returns true if the line passes outside the control points of a spline face, and so can't
++  //! meet it. Always false for other surfaces.
++  Standard_EXPORT Standard_Boolean IsOut(const gp_Lin& L) const;
++
+   //! Sets the boundary tolerance flag
+   Standard_EXPORT void SetUseBoundToler(Standard_Boolean UseBToler);
+ 
+@@ -137,6 +141,13 @@
+ 
+ protected:
+ private:
++  //! Builds the polyhedron of a surface that has no direct intersection, on its first use.
++  void BuildPolyhedron() const;
++
++  //! Chooses the samples of the polyhedron at the first call, which needs the resolution of
++  //! the surface. Returns false if the surface has no extension along one direction.
++  Standard_Boolean IsReady() const;
++
+   Standard_EXPORT void InternalCall(const IntCurveSurface_HInter& HICS,
+                                     const Standard_Real           pinf,
+                                     const Standard_Real           psup);
+@@ -147,10 +158,13 @@
+   IntCurveSurface_SequenceOfPnt                          SeqPnt;
+   TColStd_SequenceOfInteger                              mySeqState;
+   Standard_Boolean                                       done;
+-  Standard_Boolean                                       myReady;
++  mutable Standard_Boolean                               myReady;
+   Standard_Integer                                       nbpnt;
+   TopoDS_Face                                            face;
+-  std::unique_ptr<IntCurveSurface_ThePolyhedronOfHInter> myPolyhedron;
++  mutable Standard_Integer                               myNbSamplesU; //!< negative until chosen
++  mutable Standard_Integer                               myNbSamplesV;
++  mutable std::unique_ptr<IntCurveSurface_ThePolyhedronOfHInter> myPolyhedron;
++  mutable std::unique_ptr<Bnd_Box>                               myHull;
+   std::unique_ptr<Bnd_BoundSortBox>                      myBndBounding;
+   Standard_Boolean                                       myUseBoundTol;
+   Standard_Boolean myIsParallel; // Curve is "parallel" face surface
+--- a/src/IntTools/IntTools_FClass2d.cxx
++++ b/src/IntTools/IntTools_FClass2d.cxx
+@@ -98,6 +98,8 @@
+   aPrCf    = Precision::Confusion();
+   aPrCf2   = aPrCf * aPrCf;
+   myIsHole = Standard_True;
++  myFExplorer.reset();
++  mySurface.Nullify();
+   //
+   Toluv = TolUV;
+   Face  = aFace;
+@@ -591,6 +593,18 @@
+   }
+   gp_Pnt2d P(Umin - (Umax - Umin), Vmin - (Vmax - Vmin));
+   return (Perform(P, Standard_False));
++}
++
++//=================================================================================================
++
++const Handle(BRepAdaptor_Surface)& IntTools_FClass2d::surface() const
++{
++  if (mySurface.IsNull())
++  {
++    mySurface = new BRepAdaptor_Surface();
++    mySurface->Initialize(Face, Standard_False);
++  }
++  return mySurface;
+ }
+ 
+ //=================================================================================================
+@@ -611,8 +625,7 @@
+   Standard_Real vv      = v;
+   TopAbs_State  aStatus = TopAbs_UNKNOWN;
+ 
+-  Handle(BRepAdaptor_Surface) surf = new BRepAdaptor_Surface();
+-  surf->Initialize(Face, Standard_False);
++  const Handle(BRepAdaptor_Surface)& surf = surface();
+ 
+   const Standard_Boolean IsUPer  = surf->IsUPeriodic();
+   const Standard_Boolean IsVPer  = surf->IsVPeriodic();
+@@ -776,8 +789,7 @@
+   Standard_Real v  = _Puv.Y();
+   Standard_Real uu = u, vv = v;
+ 
+-  Handle(BRepAdaptor_Surface) surf = new BRepAdaptor_Surface();
+-  surf->Initialize(Face, Standard_False);
++  const Handle(BRepAdaptor_Surface)& surf = surface();
+   const Standard_Boolean IsUPer   = surf->IsUPeriodic();
+   const Standard_Boolean IsVPer   = surf->IsVPeriodic();
+   const Standard_Real    uperiod  = IsUPer ? surf->UPeriod() : 0.0;
+--- a/src/IntTools/IntTools_FClass2d.hxx
++++ b/src/IntTools/IntTools_FClass2d.hxx
+@@ -22,6 +22,7 @@
+ #include <Standard_Handle.hxx>
+ 
+ #include <BRepClass_FaceExplorer.hxx>
++#include <BRepAdaptor_Surface.hxx>
+ #include <BRepTopAdaptor_SeqOfPtr.hxx>
+ #include <TColStd_SequenceOfInteger.hxx>
+ #include <TopoDS_Face.hxx>
+@@ -86,7 +87,11 @@
+   Standard_Real             Vmax;
+   Standard_Boolean          myIsHole;
+ 
++  //! Returns the adaptor of the whole surface, created by the first call.
++  const Handle(BRepAdaptor_Surface)& surface() const;
++
+   mutable std::unique_ptr<BRepClass_FaceExplorer> myFExplorer;
++  mutable Handle(BRepAdaptor_Surface)             mySurface;
+ };
+ 
+ #endif // _IntTools_FClass2d_HeaderFile
+--- a/src/NCollection/NCollection_BaseAllocator.cxx
++++ b/src/NCollection/NCollection_BaseAllocator.cxx
+@@ -48,6 +48,11 @@
+ //=======================================================================
+ const Handle(NCollection_BaseAllocator)& NCollection_BaseAllocator::CommonBaseAllocator(void)
+ {
+-  static Handle(NCollection_BaseAllocator) THE_SINGLETON_ALLOC = new NCollection_BaseAllocator;
++  // Every collection holds a handle of this allocator.
++  static const Handle(NCollection_BaseAllocator)& THE_SINGLETON_ALLOC = []() -> const auto& {
++    const auto* anAllocator = new Handle(NCollection_BaseAllocator)(new NCollection_BaseAllocator);
++    (*anAllocator)->SetPermanent();
++    return *anAllocator;
++  }();
+   return THE_SINGLETON_ALLOC;
+ }
+--- a/src/Standard/Standard_Transient.hxx
++++ b/src/Standard/Standard_Transient.hxx
+@@ -100,16 +100,38 @@
+   inline Standard_Integer GetRefCount() const noexcept { return myRefCount_; }
+ 
+   //! Increments the reference counter of this object
+-  inline void IncrementRefCounter() noexcept { myRefCount_.operator++(); }
++  inline void IncrementRefCounter() noexcept
++  {
++    if (myRefCount_.load(std::memory_order_relaxed) < THE_PERMANENT_COUNT)
++    {
++      myRefCount_.fetch_add(1, std::memory_order_relaxed);
++    }
++  }
+ 
+   //! Decrements the reference counter of this object;
+   //! returns the decremented value
+-  inline Standard_Integer DecrementRefCounter() noexcept { return myRefCount_.operator--(); }
++  inline Standard_Integer DecrementRefCounter() noexcept
++  {
++    const Standard_Integer aCount = myRefCount_.load(std::memory_order_relaxed);
++    return aCount < THE_PERMANENT_COUNT ? myRefCount_.fetch_sub(1, std::memory_order_acq_rel) - 1
++                                        : aCount;
++  }
+ 
++  //! Keeps this object until the process ends, and stops counting its references.
++  //! Threads that copy handles of one object otherwise wait for each other to update its counter.
++  //! Call this before other threads can use the object.
++  inline void SetPermanent() noexcept
++  {
++    myRefCount_.store(THE_PERMANENT_COUNT, std::memory_order_relaxed);
++  }
++
+   //! Memory deallocator for transient classes
+   virtual void Delete() const { delete this; }
+ 
+ private:
++  //! Counter of an object that is never deleted, out of reach for a counted one.
++  static constexpr Standard_Integer THE_PERMANENT_COUNT = 1 << 30;
++
+   //! Reference counter.
+   //! Note use of underscore, aimed to reduce probability
+   //! of conflict with names of members of derived classes.
+--- a/src/TopExp/TopExp_Explorer.cxx
++++ b/src/TopExp/TopExp_Explorer.cxx
+@@ -36,12 +36,12 @@
+ TopExp_Explorer::TopExp_Explorer()
+     : myStack(0L),
+       myTop(-1),
+-      mySizeOfStack(theStackSize),
++      mySizeOfStack(THE_INLINE_SIZE),
+       toFind(TopAbs_SHAPE),
+       toAvoid(TopAbs_SHAPE),
+       hasMore(Standard_False)
+ {
+-  myStack = (TopoDS_Iterator*)Standard::Allocate(theStackSize * sizeof(TopoDS_Iterator));
++  myStack = reinterpret_cast<TopoDS_Iterator*>(myInline);
+ }
+ 
+ //=================================================================================================
+@@ -51,12 +51,12 @@
+                                  const TopAbs_ShapeEnum theToAvoid)
+     : myStack(0L),
+       myTop(-1),
+-      mySizeOfStack(theStackSize),
++      mySizeOfStack(THE_INLINE_SIZE),
+       toFind(theToFind),
+       toAvoid(theToAvoid),
+       hasMore(Standard_False)
+ {
+-  myStack = (TopoDS_Iterator*)Standard::Allocate(theStackSize * sizeof(TopoDS_Iterator));
++  myStack = reinterpret_cast<TopoDS_Iterator*>(myInline);
+ 
+   Init(theS, theToFind, theToAvoid);
+ }
+@@ -128,17 +128,44 @@
+ 
+ //=================================================================================================
+ 
++void TopExp_Explorer::push(const TopoDS_Shape& theShape)
++{
++  if (myTop + 1 >= mySizeOfStack)
++  {
++    const Standard_Integer aNewSize = mySizeOfStack + theStackSize;
++    TopExp_Stack           aNewStack =
++      (TopoDS_Iterator*)Standard::Allocate(aNewSize * sizeof(TopoDS_Iterator));
++    // The shape can belong to the top iterator, so read it before the old stack goes.
++    new (&aNewStack[myTop + 1]) TopoDS_Iterator(theShape);
++    for (Standard_Integer i = 0; i <= myTop; i++)
++    {
++      new (&aNewStack[i]) TopoDS_Iterator(myStack[i]);
++      myStack[i].~TopoDS_Iterator();
++    }
++    if (myStack != reinterpret_cast<TopoDS_Iterator*>(myInline))
++    {
++      Standard::Free(myStack);
++    }
++    mySizeOfStack = aNewSize;
++    myStack       = aNewStack;
++  }
++  else
++  {
++    new (&myStack[myTop + 1]) TopoDS_Iterator(theShape);
++  }
++  ++myTop;
++}
++
++//=================================================================================================
++
+ void TopExp_Explorer::Next()
+ {
+-  Standard_Integer NewSize;
+-  TopoDS_Shape     ShapTop;
+-  TopAbs_ShapeEnum ty;
+   Standard_NoMoreObject_Raise_if(!hasMore, "TopExp_Explorer::Next");
+ 
+   if (myTop < 0)
+   {
+     // empty stack. Entering the initial shape.
+-    ty = myShape.ShapeType();
++    const TopAbs_ShapeEnum ty = myShape.ShapeType();
+ 
+     if (SAMETYPE(toFind, ty))
+     {
+@@ -155,22 +182,7 @@
+     else
+     {
+       // push and try to find
+-      if (++myTop >= mySizeOfStack)
+-      {
+-        NewSize = mySizeOfStack + theStackSize;
+-        TopExp_Stack newStack =
+-          (TopoDS_Iterator*)Standard::Allocate(NewSize * sizeof(TopoDS_Iterator));
+-        Standard_Integer i;
+-        for (i = 0; i < myTop; i++)
+-        {
+-          new (&newStack[i]) TopoDS_Iterator(myStack[i]);
+-          myStack[i].~TopoDS_Iterator();
+-        }
+-        Standard::Free(myStack);
+-        mySizeOfStack = NewSize;
+-        myStack       = newStack;
+-      }
+-      new (&myStack[myTop]) TopoDS_Iterator(myShape);
++      push(myShape);
+     }
+   }
+   else
+@@ -180,8 +192,8 @@
+   {
+     if (myStack[myTop].More())
+     {
+-      ShapTop = myStack[myTop].Value();
+-      ty      = ShapTop.ShapeType();
++      const TopoDS_Shape&    ShapTop = myStack[myTop].Value();
++      const TopAbs_ShapeEnum ty      = ShapTop.ShapeType();
+       if (SAMETYPE(toFind, ty))
+       {
+         hasMore = Standard_True;
+@@ -189,22 +201,7 @@
+       }
+       else if (LESSCOMPLEX(toFind, ty) && !AVOID(toAvoid, ty))
+       {
+-        if (++myTop >= mySizeOfStack)
+-        {
+-          NewSize = mySizeOfStack + theStackSize;
+-          TopExp_Stack newStack =
+-            (TopoDS_Iterator*)Standard::Allocate(NewSize * sizeof(TopoDS_Iterator));
+-          Standard_Integer i;
+-          for (i = 0; i < myTop; i++)
+-          {
+-            new (&newStack[i]) TopoDS_Iterator(myStack[i]);
+-            myStack[i].~TopoDS_Iterator();
+-          }
+-          Standard::Free(myStack);
+-          mySizeOfStack = NewSize;
+-          myStack       = newStack;
+-        }
+-        new (&myStack[myTop]) TopoDS_Iterator(ShapTop);
++        push(ShapTop);
+       }
+       else
+       {
+@@ -235,7 +232,7 @@
+ TopExp_Explorer::~TopExp_Explorer()
+ {
+   Clear();
+-  if (myStack)
++  if (myStack != reinterpret_cast<TopoDS_Iterator*>(myInline))
+   {
+     Standard::Free(myStack);
+   }
+--- a/src/TopExp/TopExp_Explorer.hxx
++++ b/src/TopExp/TopExp_Explorer.hxx
+@@ -145,6 +145,18 @@
+   Standard_EXPORT ~TopExp_Explorer();
+ 
+ private:
++  TopExp_Explorer(const TopExp_Explorer&)            = delete;
++  TopExp_Explorer& operator=(const TopExp_Explorer&) = delete;
++
++  //! Pushes an iterator over the sub-shapes of the given shape.
++  void push(const TopoDS_Shape& theShape);
++
++private:
++  //! Deep enough for the vertices of a solid in a compound. Only deeper shapes allocate.
++  static const Standard_Integer THE_INLINE_SIZE = 6;
++
++  alignas(TopoDS_Iterator) unsigned char myInline[THE_INLINE_SIZE * sizeof(TopoDS_Iterator)];
++
+   TopExp_Stack     myStack;
+   TopoDS_Shape     myShape;
+   Standard_Integer myTop;
+--- a/src/TopLoc/TopLoc_Location.cxx
++++ b/src/TopLoc/TopLoc_Location.cxx
+@@ -24,13 +24,6 @@
+ 
+ //=======================================================================
+ // function : TopLoc_Location
+-// purpose  : constructor Identity
+-//=======================================================================
+-
+-TopLoc_Location::TopLoc_Location() {}
+-
+-//=======================================================================
+-// function : TopLoc_Location
+ // purpose  : constructor Datum
+ //=======================================================================
+ 
+--- a/src/TopLoc/TopLoc_Location.hxx
++++ b/src/TopLoc/TopLoc_Location.hxx
+@@ -39,7 +39,7 @@
+ 
+   //! Constructs an empty local coordinate system object.
+   //! Note: A Location constructed from a default datum is said to be "empty".
+-  Standard_EXPORT TopLoc_Location();
++  TopLoc_Location() {}
+ 
+   //! Constructs the local coordinate system object defined
+   //! by the transformation T. T invokes in turn, a TopLoc_Datum3D object.
+--- a/src/TopLoc/TopLoc_SListOfItemLocation.hxx
++++ b/src/TopLoc/TopLoc_SListOfItemLocation.hxx
+@@ -65,7 +65,8 @@
+   //! Assignment
+   TopLoc_SListOfItemLocation& operator=(const TopLoc_SListOfItemLocation& Other)
+   {
+-    return Assign(Other);
++    // Most locations are the identity, which is an empty list.
++    return myNode.IsNull() && Other.myNode.IsNull() ? *this : Assign(Other);
+   }
+ 
+   //! Move constructor
+--- a/src/TopTools/TopTools_ShapeSet.cxx
++++ b/src/TopTools/TopTools_ShapeSet.cxx
+@@ -31,8 +31,62 @@
+ 
+ #include <BRep_TFace.hxx>
+ 
++#include <algorithm>
++#include <charconv>
++#include <cmath>
++#include <iterator>
++#include <locale>
++
+ #include <string.h>
+ 
++// The standard library of macOS has this overload of std::to_chars() since version 13.3.
++#if defined(_GLIBCXX_RELEASE) && _GLIBCXX_RELEASE >= 11
++  #define TOPTOOLS_HAS_TO_CHARS
++#elif defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && __MAC_OS_X_VERSION_MIN_REQUIRED >= 130300
++  #define TOPTOOLS_HAS_TO_CHARS
++#elif defined(_MSC_VER) && _MSC_VER >= 1924
++  #define TOPTOOLS_HAS_TO_CHARS
++#endif
++
++namespace
++{
++//! Writes real numbers with std::to_chars(). At the 15 and 17 digits of these files its text is the
++//! text of printf() in the C locale, which the default facet calls.
++class TopTools_RealWriter : public std::num_put<char>
++{
++protected:
++  using std::num_put<char>::do_put;
++
++  iter_type do_put(iter_type      theOut,
++                   std::ios_base& theStream,
++                   char_type      theFill,
++                   double         theValue) const override
++  {
++#ifdef TOPTOOLS_HAS_TO_CHARS
++    const std::ios_base::fmtflags aFlags =
++      theStream.flags()
++      & (std::ios_base::floatfield | std::ios_base::showpos | std::ios_base::showpoint
++         | std::ios_base::uppercase);
++    if (aFlags == 0 && theStream.width() == 0 && theStream.precision() >= 15
++        && theStream.precision() <= 17 && std::isfinite(theValue))
++    {
++      char                       aText[40];
++      const std::to_chars_result aResult = std::to_chars(aText,
++                                                         aText + sizeof(aText),
++                                                         theValue,
++                                                         std::chars_format::general,
++                                                         static_cast<int>(theStream.precision()));
++      if (aResult.ec == std::errc())
++      {
++        return std::copy(aText, aResult.ptr, theOut);
++      }
++    }
++#endif
++    return std::num_put<char>::do_put(theOut, theStream, theFill, theValue);
++  }
++};
++} // namespace
++
+ const Standard_CString TopTools_ShapeSet::THE_ASCII_VERSIONS[TopTools_FormatVersion_UPPER + 1] = {
+   "",
+   "CASCADE Topology V1, (c) Matra-Datavision",
+@@ -454,7 +508,8 @@
+ void TopTools_ShapeSet::Write(Standard_OStream& OS, const Message_ProgressRange& theProgress)
+ {
+   // always use C locale for writing shapes
+-  std::locale anOldLocale = OS.imbue(std::locale::classic());
++  static const std::locale THE_LOCALE(std::locale::classic(), new TopTools_RealWriter());
++  std::locale              anOldLocale = OS.imbue(THE_LOCALE);
+ 
+   // use 15-digit precision
+   std::streamsize prec = OS.precision(15);

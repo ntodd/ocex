@@ -7,8 +7,8 @@ void add_prism(const TopoDS_Face &patch, const gp_Vec &travel, Shapes &tools) {
   BRepPrimAPI_MakePrism prism(patch, travel, true);
   require(prism.IsDone() && prism.Shape().ShapeType() == TopAbs_SOLID, "sweep_failed");
   auto solid = TopoDS::Solid(prism.Shape());
-  require(BRepLib::OrientClosedSolid(solid) && BRepCheck_Analyzer(solid).IsValid() &&
-              properties(solid, "volume").Mass() > 0,
+  require(BRepLib::OrientClosedSolid(solid) && valid(solid) &&
+              solid_volume(solid) > 0,
           "sweep_failed");
   tools.push_back(solid);
 }
@@ -85,8 +85,8 @@ void leading_patches(const TopoDS_Face &face, const gp_Vec &travel, Shapes &tool
     require(splitter.IsDone() && !splitter.HasErrors(), "sweep_failed");
     require_complete(splitter);
     split = splitter.Shape();
-    const double area = properties(face, "area").Mass();
-    require(std::abs(properties(split, "area").Mass() - area) <= std::max(1e-8, area * 1e-7),
+    const double area = surface_area(face);
+    require(std::abs(surface_area(split) - area) <= std::max(1e-8, area * 1e-7),
             "sweep_failed");
   }
   for (const auto &item : subshapes(split, TopAbs_FACE)) {
@@ -122,7 +122,7 @@ TopoDS_Shape volume(const TopoDS_Shape &source, const gp_Vec &travel) {
   leaves(result, TopAbs_SOLID, solids);
   require(!solids.empty(), "sweep_failed");
   for (const auto &solid : solids)
-    require(properties(solid, "volume").Mass() > 0, "sweep_failed");
+    require(solid_volume(solid) > 0, "sweep_failed");
   return collection(solids);
 }
 } // namespace sweep

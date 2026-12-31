@@ -21,8 +21,18 @@ fi
 mkdir "$work/source"
 tar -xzf "$work/occt.tar.gz" -C "$work/source" --strip-components=1
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-patch -d "$work/source" -p1 < "$script_dir/patches/occt-7.9.3-alignment.patch"
-case $(uname -s) in Darwin) rpath='@loader_path' ;; *) rpath='$ORIGIN' ;; esac
+for name in alignment threads performance; do
+  patch -d "$work/source" -p1 < "$script_dir/patches/occt-$version-$name.patch"
+done
+case $(uname -s) in
+  Darwin) rpath='@loader_path' ;;
+  *)
+    rpath='$ORIGIN'
+    # Bind calls within each library directly. ELF would look up every one by name.
+    export CXXFLAGS="${CXXFLAGS:-} -fno-semantic-interposition"
+    export LDFLAGS="${LDFLAGS:-} -Wl,-Bsymbolic-functions"
+    ;;
+esac
 cmake -S "$work/source" -B "$work/build" \
   -DCMAKE_INSTALL_RPATH="$rpath" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$prefix" -DINSTALL_DIR="$prefix" \
   -DINSTALL_DIR_LIB=lib -DINSTALL_DIR_CMAKE=lib/cmake/opencascade \
