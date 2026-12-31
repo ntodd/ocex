@@ -162,6 +162,24 @@ With the patch the call returns a tagged error, or a shape if OCCT can still bui
 When upgrading OCCT, drop this patch and run that test. It runs every call in its own VM, so
 it shows which corrections are still needed.
 
+## Merged faces
+
+`occt-7.9.3-merging.patch` corrects two places that gave wrong bodies after `OCEx.clean/1`.
+
+- `ShapeUpgrade_UnifySameDomain.cxx`: to merge two faces on one cone, OCCT shifts the
+  curves of one to the parameters of the other. It shifted them by the distance along the
+  axis, but the V parameter of a cone runs along its side. The edge was off by the
+  difference, and OCCT raised its tolerance to cover that. The shift is now divided by the
+  cosine of the cone's half angle. If the axes of the two faces were opposed, the rotation
+  between them also lost its sign. OCCT's master branch has corrected the sign only.
+- `IntTools_FClass2d.cxx`: a merged face can cover more than one turn, if the seams of its
+  pieces don't line up. The classifier that booleans use then missed the part of the face
+  below a point's own angle, dropped the intersection there, and returned an empty result.
+  Start from the lowest turn, as `BRepTopAdaptor_FClass2d` does.
+
+When upgrading OCCT, drop this patch and run `test/clean_property_test.exs` with
+`OCEX_PROPERTY_RUNS=1500`.
+
 ## License
 
 The modified OCCT dependency retains its LGPL 2.1 license with the OCCT exception;
