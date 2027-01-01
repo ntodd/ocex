@@ -1,11 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+### Upgrading
+
+Run `scripts/install-occt.sh` again, then rebuild OCEx in every project that uses the
+toolkit, including those that stay on 0.5. The new patches change the layout of some OCCT
+classes. See [Update an existing installation](installation.md#update-an-existing-installation).
+
+`clean/1` returns `:clean_failed` if it can't simplify a body. It was `:invalid_shape`,
+which read as if the body was wrong. Change any code that matches on the old error.
+
+### New
 
 - `OCEx.swept_volume/2` constructs the volume occupied by a solid during
   straight translation, including the space between its endpoint poses.
-- `compound/1`, `cut_many/2` and `fuse_many/2` no longer change an empty shape
-  passed to them. The shape's `to_brep/1` output used to differ afterward.
 
 ### Performance
 
@@ -13,10 +22,8 @@ Rebuilding whole models takes 52 to 65% less time on macOS and 46 to 62% less on
 Over 100 operations the median saving is 50% and 53%. See the
 [benchmark results](https://github.com/ntodd/ocex/blob/main/benchmarks/README.md).
 
-Run `scripts/install-occt.sh` again to get all of it. See
-[Update an existing installation](installation.md#update-an-existing-installation).
-OCEx still builds with the OCCT 7.9.3 installation you have, but whole models then save
-only 6 to 12%.
+That needs the new toolkit. OCEx still builds with the OCCT 7.9.3 installation you have,
+but whole models then save only 6 to 12%.
 
 - `volume/1`, `area/1`, `center_of_mass/1` and `face_info/1` integrate faces directly.
   Measuring a tilted part with L-shaped faces could take 30 seconds (#12), and the volume
@@ -50,8 +57,8 @@ only 6 to 12%.
 - `clean/1` no longer crashes the VM on sectors of a sphere that share a pole, and no longer
   runs until memory is used up when a face has a ring of loose edges inside. This needs the
   installer too.
-- `clean/1` returns `:clean_failed` if it can't simplify a body. It was `:invalid_shape`,
-  which read as if the body was wrong.
+- `compound/1`, `cut_many/2` and `fuse_many/2` no longer change an empty shape
+  passed to them. The shape's `to_brep/1` output used to differ afterward.
 - Offsets and shells of bodies with coinciding edges no longer take cubic time.
 - Shutting down the VM during a native call no longer crashes it (OTP 26 and later).
 - `area/1` and `face_info/1` are accurate for faces on splines, and `length/1` and

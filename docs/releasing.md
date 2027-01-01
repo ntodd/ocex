@@ -3,7 +3,7 @@
 For both packages, follow the [coordinated release checklist](https://github.com/ntodd/smith/blob/main/docs/releasing.md).
 Use the version being released throughout the checklist. Leave published tags in place.
 
-This repository publishes `ocex` version `0.5.0` from tag `v0.5.0`.
+This repository publishes `ocex` version `0.6.0` from tag `v0.6.0`.
 Publish OCEx before Smith. OCEx has no runtime Hex dependencies.
 
 ## Prepare the source
@@ -17,8 +17,8 @@ Publish OCEx before Smith. OCEx has no runtime Hex dependencies.
 4. Create the annotated tag at that verified commit, unless it already exists:
 
 ```sh
-git tag -a v0.5.0 -m "OCEx 0.5.0"
-git push origin v0.5.0
+git tag -a v0.6.0 -m "OCEx 0.6.0"
+git push origin v0.6.0
 ```
 
 The version in `mix.exs`, ExDoc source links, and changelog must agree. The archive smoke script reads the version from
@@ -48,13 +48,13 @@ release_check=$(mktemp -d)
 cp scripts/package-smoke.exs "$release_check/model.exs"
 (
   cd "$release_check"
-  env -u OCEX_PATH OCEX_VERSION=0.5.0 HEX_HOME="$release_check/hex" \
+  env -u OCEX_PATH OCEX_VERSION=0.6.0 HEX_HOME="$release_check/hex" \
     MIX_INSTALL_DIR="$release_check/install" elixir model.exs
 )
 ```
 
-Check [OCEx 0.5.0 HexDocs](https://hexdocs.pm/ocex/0.5.0/), including guide and source
-links. Once the public installation passes, Smith can resolve OCEx 0.5.0 from Hex.
+Check [OCEx 0.6.0 HexDocs](https://hexdocs.pm/ocex/0.6.0/), including guide and source
+links. Once the public installation passes, Smith can resolve OCEx 0.6.0 from Hex.
 
 ## Native support
 

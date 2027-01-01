@@ -17,7 +17,7 @@ Install the native prerequisites using the [installation guide](guides/installat
 then save this as `plate.exs`:
 
 ```elixir
-Mix.install([{:ocex, "~> 0.5.0"}])
+Mix.install([{:ocex, "~> 0.6.0"}])
 
 {:ok, blank} = OCEx.box(60, 40, 5)
 {:ok, bore} = OCEx.cylinder(4, 7)
@@ -30,7 +30,7 @@ Mix.install([{:ocex, "~> 0.5.0"}])
 IO.puts("Plate volume: #{volume} mm³")
 ```
 
-Run `elixir plate.exs`. For a Mix application, add `{:ocex, "~> 0.5.0"}` to its
+Run `elixir plate.exs`. For a Mix application, add `{:ocex, "~> 0.6.0"}` to its
 dependencies. Mix builds the NIF automatically. The exact OCCT toolkit must remain
 installed at runtime because the NIF dynamically links its libraries.
 
@@ -80,7 +80,7 @@ forcibly cancelled by terminating an Elixir process. Read
 
 ## Font-backed text
 
-Version 0.3 converts explicit TTF/OTF font bytes into planar CAD faces using
+OCEx converts explicit TTF/OTF font bytes into planar CAD faces using
 FreeType and HarfBuzz. Inspect shaped glyphs, font metrics and geometry-derived
 ink bounds, then extrude and compose the result. See [font-backed text](guides/text.md)
 and the updated native prerequisites in [installation](guides/installation.md).
