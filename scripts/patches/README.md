@@ -109,9 +109,58 @@ Fillets and approximation:
 - `AdvApprox_ApproxAFunction.cxx`: clear the coefficients of the segments in use, not of
   all the segments that could be used.
 
+Offsets:
+
+- `BRepOffset_Inter2d.cxx`, `BRepAlgo_Loop.cxx`: when two edges coincide, OCCT finds
+  thousands of intersection points between them. Removing the duplicates started over
+  after each one, and a bubble sort put the rest in order. Now the search goes on from
+  where it was, and a stable sort gives the same order.
+
 When upgrading OCCT, drop any part that no longer applies or no longer helps. Compare
 `benchmarks/operations.exs` before and after, and the results of both toolkits on random
 models. Timing whole models doesn't show a wrong result.
+
+## Crashes
+
+`occt-7.9.3-crashes.patch` corrects places where OCCT reads a null pointer or runs past
+the end of an array, which ends the VM. Random operations on random models found them.
+With the patch the call returns a tagged error, or a shape if OCCT can still build one.
+
+- `BRepCheck_Solid.cxx`: a solid with several outer shells stopped the setup of the shell
+  classifiers, and the next step used all of them. Reading such a solid from BREP or STEP
+  was enough. OCCT's master branch has the same correction. Also skip an edge without a
+  3D curve, which the check of the edge reports.
+- `BRepOffset_Inter2d.cxx`: offsets with `join: :intersection` look for the edges where
+  two offset faces meet. If none of them lies on the face, report that the edges can't be
+  extended.
+- `BRepOffset_MakeOffset.cxx`: fail when a side wall can't be built.
+- `BRepOffset_Tool.cxx`: skip an intersection of two offset faces that has no edge yet,
+  because the intersection stopped early.
+- `ChFi3d_Builder_2.cxx`: raise when a fillet surface has no face to continue on, or its
+  neighbor has no trace to continue from.
+- `ChFi3d_Builder_C1.cxx`: raise when a fillet ends at a corner without an edge, or at an
+  edge without a curve on the face next to it.
+- `ChFi3d_FilBuilder_C2.cxx`: two fillets can meet at a corner without ending on the same
+  edge. Fill that corner with a plate, as OCCT does in similar cases. Also move a check for
+  a missing edge out of the loop that looks for it, where it couldn't fail. OCCT's master
+  branch has moved the check too.
+- `Draft_Modification_1.cxx`: reject a degenerated edge, like the tip of a cone. It has no
+  3D curve. Also reject a free straight edge on a surface without an axis.
+- `Draft_Modification.cxx`, `Draft_Modification_1.cxx`: raise when an edge has no
+  projection on the tapered face or can't be approximated.
+- `Extrema_GExtPC.gxx`: when a point is projected on a spline between infinite bounds, use
+  the ends of the spline.
+- `GeomLib.cxx`: trim an unbounded curve on a surface before evaluating it.
+- `GeomPlate_BuildPlateSurface.cxx`: if a curve can't be projected on the initial plane, no
+  plate has been built yet, so don't approximate one. `IsDone` is false without a surface.
+- `TopOpeBRepBuild_Merge.cxx`: move on to the next edge of a wire before removing the
+  current one. OCCT's master branch has the same correction. Also raise when a new edge
+  has a vertex that was never made.
+
+`test/crash_test.exs` has a call for each of them.
+
+When upgrading OCCT, drop this patch and run that test. It runs every call in its own VM, so
+it shows which corrections are still needed.
 
 ## License
 
