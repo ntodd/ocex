@@ -1,6 +1,6 @@
 # Native installation
 
-OCEx 0.3 requires **Open CASCADE Technology 7.9.3**, CMake 3.20+, a C++17 compiler,
+OCEx requires **Open CASCADE Technology 7.9.3**, CMake 3.20+, a C++17 compiler,
 FreeType, HarfBuzz 2.6+, pkg-config, and Elixir 1.18+ with Erlang/OTP development headers. The NIF compiles from source
 when Mix compiles the dependency. There are no precompiled NIF downloads.
 
@@ -56,8 +56,13 @@ sh scripts/install-occt.sh
 mix deps.clean ocex --build
 ```
 
-The patches change the layout of some OCCT classes. If another native program uses the
-same installation, rebuild it as well.
+For a script that uses `Mix.install`, run it once with `MIX_INSTALL_FORCE=1`. In Livebook,
+choose "Setup without cache".
+
+The patches change the layout of some OCCT classes. Rebuild everything that uses the same
+installation, including projects that stay on an earlier OCEx and other native programs.
+On macOS, an OCEx that still needs the rebuild stops with `Failed to load NIF library` and
+`Symbol not found`.
 
 For a custom prefix, keep `OpenCASCADE_DIR` set when compiling. The default source install prefix is
 `$HOME/.local/occt-7.9.3`. An unversioned `brew install opencascade` is not the
@@ -70,7 +75,7 @@ a Mix project:
 
 ```sh
 mix local.hex --force
-mix hex.package fetch ocex 0.5.0 --unpack --output ocex-toolkit
+mix hex.package fetch ocex 0.6.0 --unpack --output ocex-toolkit
 sh ocex-toolkit/scripts/install-occt.sh
 ```
 
@@ -83,13 +88,13 @@ from the OCEx checkout.
 In a Mix project:
 
 ```elixir
-{:ocex, "~> 0.5.0"}
+{:ocex, "~> 0.6.0"}
 ```
 
 Or in a standalone script, once the toolkit is installed:
 
 ```elixir
-Mix.install([{:ocex, "~> 0.5.0"}])
+Mix.install([{:ocex, "~> 0.6.0"}])
 {:ok, box} = OCEx.box(10, 20, 30)
 {:ok, volume} = OCEx.volume(box)
 true = abs(volume - 6000.0) < 1.0e-6

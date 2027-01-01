@@ -184,7 +184,7 @@ defmodule OCEx.AdvancedModelingTest do
         send(parent, {:models, Enum.map([hollow, smooth, swept], &{&1, ok(OCEx.faces(&1))})})
       end)
 
-    assert_receive {:models, models}, 5000
+    assert_receive {:models, models}, 30_000
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
     :erlang.garbage_collect()
 

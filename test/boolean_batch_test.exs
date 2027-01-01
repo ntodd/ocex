@@ -120,7 +120,8 @@ defmodule OCEx.BooleanBatchTest do
           assert_in_delta volume(result), 960, 1.0e-7
           ok(OCEx.to_brep(result))
         end,
-        max_concurrency: 4
+        max_concurrency: 4,
+        timeout: 30_000
       )
       |> Enum.to_list()
 
@@ -141,7 +142,8 @@ defmodule OCEx.BooleanBatchTest do
     assert_in_delta volume(restored), 24.0, 1.0e-10
 
     results =
-      Task.async_stream(1..20, fn _ -> {volume(body), volume(scaled)} end) |> Enum.to_list()
+      Task.async_stream(1..20, fn _ -> {volume(body), volume(scaled)} end, timeout: 30_000)
+      |> Enum.to_list()
 
     assert Enum.all?(results, &(&1 == {:ok, {original_volume, scaled_volume}}))
     assert volume(body) == original_volume

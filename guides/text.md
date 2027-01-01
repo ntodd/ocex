@@ -1,6 +1,6 @@
 # Font-backed text
 
-OCEx 0.3 uses FreeType to read outline fonts and HarfBuzz to shape text, then
+OCEx uses FreeType to read outline fonts and HarfBuzz to shape text, then
 constructs native OCCT faces from lines and quadratic/cubic Béziers. Install
 FreeType and HarfBuzz development libraries plus pkg-config as described in
 [installation](installation.md). The existing OCCT installation needs no rebuild.
