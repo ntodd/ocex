@@ -85,4 +85,86 @@ defmodule OCEx.SweepSilhouetteTest do
     ring = ok(OCEx.torus(5, 2))
     assert {:error, :unsupported_sweep_surface} = OCEx.swept_volume(ring, {1, 2, 3})
   end
+
+  # A lateral pull closes a hole of radius r by 2r per unit of travel until the
+  # shifted holes stop overlapping. What stays open is a lens-shaped prism.
+  defp lens(r, travel) when travel >= 2 * r, do: 0.0
+
+  defp lens(r, travel) do
+    2 * r * r * :math.acos(travel / (2 * r)) - travel / 2 * :math.sqrt(4 * r * r - travel ** 2)
+  end
+
+  # The cavity left open by a pull is the intersection of both end positions.
+  defp ball_lens(r, travel) when travel >= 2 * r, do: 0.0
+  defp ball_lens(r, travel), do: :math.pi() * (4 * r + travel) * (2 * r - travel) ** 2 / 12
+
+  test "a transverse round hole closes the same way wherever its seam lies" do
+    block = ok(OCEx.box(10, 10, 10))
+
+    for turn <- [0, 45, 90, 135, 180, 225, 270, 315], travel <- [-5, -1.5, 1.5, 5] do
+      rod =
+        ok(OCEx.cylinder(2, 30))
+        |> OCEx.rotate({0, 0, 0}, {0, 0, 1}, turn)
+        |> ok()
+        |> OCEx.rotate({0, 0, 0}, {0, 1, 0}, 90)
+        |> ok()
+        |> OCEx.translate({-10, 5, 5})
+        |> ok()
+
+      drilled = ok(OCEx.cut(block, rod))
+      before = ok(OCEx.to_brep(drilled))
+      swept = ok(OCEx.swept_volume(drilled, {0, 0, travel}))
+      assert_valid(swept)
+      assert [_] = ok(OCEx.solids(swept))
+      expected = 100 * (10 + abs(travel)) - 10 * lens(2, abs(travel))
+      assert_in_delta volume(swept), expected, 1.0e-5
+      close_point(ok(OCEx.center_of_mass(swept)), {5, 5, 5 + travel / 2})
+
+      for t <- [0, 0.5, 1] do
+        pose = ok(OCEx.translate(drilled, {0, 0, travel * t}))
+        assert_in_delta volume(ok(OCEx.cut(pose, swept))), 0, 1.0e-6
+      end
+
+      assert ok(OCEx.to_brep(drilled)) == before
+    end
+  end
+
+  test "a conical hole closes the same way wherever its seam lies" do
+    block = ok(OCEx.box(10, 10, 9)) |> OCEx.translate({-5, -5, 0}) |> ok()
+
+    for turn <- [0, 90, 180, 270] do
+      plug = ok(OCEx.rotate(ok(OCEx.cone(3, 1, 9)), {0, 0, 0}, {0, 0, 1}, turn))
+      swept = ok(OCEx.swept_volume(ok(OCEx.cut(block, plug)), {7, 0, 0}))
+      assert_valid(swept)
+      assert_in_delta volume(swept), 17 * 10 * 9, 1.0e-5
+    end
+  end
+
+  test "a spherical cavity closes the same way in every direction" do
+    ball = ok(OCEx.sphere(5))
+    hollow = ok(OCEx.cut(ball, ok(OCEx.sphere(2))))
+
+    directions = [
+      {1, 0, 0},
+      {-1, 0, 0},
+      {0, 1, 0},
+      {0, -1, 0},
+      {0, 0, 1},
+      {0, 0, -1},
+      {2 / 3, -1 / 3, 2 / 3}
+    ]
+
+    for {x, y, z} <- directions, travel <- [1.5, 6] do
+      swept = ok(OCEx.swept_volume(hollow, {x * travel, y * travel, z * travel}))
+      assert_valid(swept)
+      assert [_] = ok(OCEx.solids(swept))
+      capsule = :math.pi() * (4 / 3 * 125 + 25 * travel)
+      assert_in_delta volume(swept), capsule - ball_lens(2, travel), 1.0e-5
+
+      close_point(
+        ok(OCEx.center_of_mass(swept)),
+        {x * travel / 2, y * travel / 2, z * travel / 2}
+      )
+    end
+  end
 end

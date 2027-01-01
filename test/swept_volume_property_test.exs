@@ -76,4 +76,35 @@ defmodule OCEx.SweptVolumePropertyTest do
       assert_in_delta ok(OCEx.area(swept)), 2 * section + h * perimeter, 1.0e-6
     end
   end
+
+  property "a lateral sweep closes an eccentric bore by the overlap of its end positions" do
+    check all(
+            placement <- placement(),
+            seam <- integer(0..359),
+            r <- integer(1..4),
+            h <- integer(1..20),
+            dx <- integer(-9..9),
+            dy <- integer(1..9),
+            max_runs: @runs
+          ) do
+      # Wide enough that the path of the bore never reaches the outer wall.
+      outer = ok(OCEx.cylinder(20, h))
+      # Measured from the direction of travel, so 90 and 270 are on the silhouette.
+      turn = :math.atan2(dy, dx) * 180 / :math.pi() + seam
+      bore = ok(OCEx.cylinder(r, h)) |> OCEx.rotate({0, 0, 0}, {0, 0, 1}, turn) |> ok()
+      tube = ok(OCEx.cut(outer, ok(OCEx.translate(bore, {2, -1, 0})))) |> place(placement)
+      swept = ok(OCEx.swept_volume(tube, rotate_vector({dx, dy, 0}, placement)))
+      assert_valid(swept)
+      travel = :math.sqrt(dx * dx + dy * dy)
+
+      open =
+        if travel < 2 * r,
+          do:
+            2 * r * r * :math.acos(travel / (2 * r)) -
+              travel / 2 * :math.sqrt(4 * r * r - travel * travel),
+          else: 0
+
+      assert_in_delta volume(swept), h * (400 * :math.pi() + 40 * travel - open), 1.0e-5
+    end
+  end
 end
