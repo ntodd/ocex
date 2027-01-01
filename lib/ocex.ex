@@ -234,9 +234,13 @@ defmodule OCEx do
   @doc """
   Merges adjacent faces and edges that share underlying geometry.
 
-  This includes concatenating compatible B-splines. Returns a new native
-  resource even when no simplification is possible. It can change edge and
-  face counts, so query selections from the returned shape.
+  This includes concatenating compatible B-splines. If that would break the
+  shape, the B-spline edges stay separate. Returns a new native resource even
+  when no simplification is possible. It can change edge and face counts, so
+  query selections from the returned shape.
+
+  Returns `{:error, :clean_failed}` when OCCT can't simplify the shape without
+  breaking it. `body` is still valid then, with its extra faces and edges.
 
   Boolean operations in OCEx do not call this automatically.
   """

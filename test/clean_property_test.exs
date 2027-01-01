@@ -108,4 +108,145 @@ defmodule OCEx.CleanPropertyTest do
       assert_in_delta merged, apart, 1.0e-7 * apart
     end
   end
+
+  # A bar in two halves, and the same bar in one piece.
+  defp bars do
+    half = ok(OCEx.box(10, 10, 10))
+    {ok(OCEx.fuse(half, ok(OCEx.translate(half, {10, 0, 0})))), ok(OCEx.box(20, 10, 10))}
+  end
+
+  # Half an ellipsoid across the joint of the bar. Its outline is on the seam of the
+  # surface, once the halves are merged.
+  defp bulge do
+    ball = ok(OCEx.affine_transform(ok(OCEx.sphere(3)), {1.5, 0, 0, 1, 0, 0}))
+    ok(OCEx.fuse(elem(bars(), 0), ok(OCEx.translate(ball, {8, 0, 5}))))
+  end
+
+  defp bulge_volume, do: 2000 + 27 * :math.pi()
+
+  defp assert_near(value, expected), do: assert_in_delta(value, expected, 1.0e-6 * expected)
+
+  # Moves a tool that was made around the origin.
+  defp place(body, turns, vector) do
+    turned =
+      for {axis, angle} <- turns, reduce: body do
+        body -> ok(OCEx.rotate(body, {0, 0, 0}, axis, angle))
+      end
+
+    ok(OCEx.translate(turned, vector))
+  end
+
+  # Three boxes in one body.
+  defp block do
+    box = ok(OCEx.box(10, 10, 10))
+    upper = ok(OCEx.translate(box, {0, 0, 10}))
+    side = ok(OCEx.translate(ok(OCEx.box(10, 10, 20)), {0, 10, 0}))
+    ok(OCEx.fuse(ok(OCEx.fuse(box, upper)), side))
+  end
+
+  test "a seam keeps its sides if the faces beside it do not merge" do
+    # The rod leaves two pieces of the cone that only meet at the seam.
+    cone = ok(OCEx.translate(ok(OCEx.cone(3.9, 1.87, 6)), {0, 0, -3}))
+    cone = place(cone, [{@z, -90}, {{1, 0, 0}, -90}], {5, 5, 10})
+    rod = place(ok(OCEx.cylinder(3, 9)), [{@z, 177.1}], {8, 5, 4.47832})
+
+    body = ok(OCEx.cut(block(), ok(OCEx.fuse(cone, rod))))
+    clean = ok(OCEx.clean(body))
+    assert length(ok(OCEx.faces(clean))) == 15
+    assert_near(ok(OCEx.volume(clean)), ok(OCEx.volume(body)))
+  end
+
+  test "cleanup ends if edges inside of a face form a ring" do
+    rod = ok(OCEx.translate(ok(OCEx.cylinder(2, 6)), {0, 0, -3}))
+    rod = place(rod, [{@z, -90}, {{1, 0, 0}, 90}], {8, 5.8199, 10})
+    ball = place(ok(OCEx.sphere(3.561075)), [{@z, 63.86}, {{1, 0, 0}, -90}], {10, 5, 10})
+
+    # OCCT loses the block here and returns the walls of the hole, with loose edges in
+    # them. Cleanup can't make sense of that, and used to add edges until memory ran out.
+    body = ok(OCEx.cut(block(), ok(OCEx.fuse(rod, ball))))
+    result = OCEx.clean(body)
+    assert match?({:ok, _}, result) or result == {:error, :clean_failed}
+  end
+
+  test "sectors of a ball that share a pole can be cleaned" do
+    arc = ok(OCEx.arc({0, 0, 0}, {0, -1, 0}, {1, 0, 0}, 5, -90, 180))
+    half = ok(OCEx.face(ok(OCEx.wire([arc, ok(OCEx.edge({0, 0, 5}, {0, 0, -5}))]))))
+    [wide, narrow] = for angle <- [90, 45], do: ok(OCEx.revolve(half, {0, 0, 0}, @z, angle))
+    body = ok(OCEx.fuse(wide, ok(OCEx.rotate(narrow, {0, 0, 0}, @z, 90))))
+    assert_near(ok(OCEx.volume(ok(OCEx.clean(body)))), 62.5 * :math.pi())
+  end
+
+  test "a stretched bulge keeps its side when the edges around it are joined" do
+    body = bulge()
+    before = ok(OCEx.to_brep(body))
+    clean = ok(OCEx.clean(body))
+    assert length(ok(OCEx.faces(body))) == 11
+    assert length(ok(OCEx.faces(clean))) == 7
+    # Twelve edges of the bar, two around the bulge and one at each of its poles.
+    assert length(ok(OCEx.edges(clean))) == 16
+    assert_near(ok(OCEx.volume(clean)), bulge_volume())
+    assert ok(OCEx.to_brep(body)) == before
+  end
+
+  test "a part with a stretched bulge can be cut and fused, before and after cleanup" do
+    body = bulge()
+    hole = ok(OCEx.translate(ok(OCEx.cylinder(1, 12)), {16, 5, -1}))
+    boss = ok(OCEx.translate(ok(OCEx.box(4, 4, 4)), {14, 3, 8}))
+
+    for part <- [body, ok(OCEx.clean(body))],
+        {operation, tool, change} <- [{:cut, hole, -10 * :math.pi()}, {:fuse, boss, 32}] do
+      clean = ok(OCEx.clean(ok(apply(OCEx, operation, [part, tool]))))
+      assert_near(ok(OCEx.volume(clean)), bulge_volume() + change)
+    end
+  end
+
+  defp round_tool(:sphere, size), do: OCEx.sphere(size)
+  # A stretched torus that only touches a side of the bar gives :clean_failed. No size does here.
+  defp round_tool(:torus, size), do: OCEx.torus(size, 0.37 * size)
+  defp round_tool(:cylinder, size), do: OCEx.cylinder(size, 2 * size)
+  defp round_tool(:cone, size), do: OCEx.cone(size, 0.5 * size, 2 * size)
+
+  @tag timeout: :infinity
+  property "a joint in a body changes nothing after cleanup, whatever crosses it" do
+    turn = one_of([member_of([0, 90, 180, 270]), integer(0..359)])
+
+    check all(
+            kind <- member_of([:sphere, :torus, :cylinder, :cone]),
+            size <- member_of([2, 2.5, 3, 3.7]),
+            stretch <- member_of([1, 1.5, 0.7]),
+            {spin, tilt} <- {turn, turn},
+            place <-
+              {member_of([8, 10, 11, 12.3]), member_of([0, 5, 9, 10]), member_of([0, 5, 10])},
+            operation <- member_of([:cut, :fuse]),
+            max_runs: @runs
+          ) do
+      tool =
+        round_tool(kind, size)
+        |> ok()
+        |> OCEx.rotate({0, 0, 0}, @z, spin)
+        |> ok()
+        |> OCEx.affine_transform({stretch, 0, 0, 1, 0, 0})
+        |> ok()
+        |> OCEx.rotate({0, 0, 0}, {1, 0, 0}, tilt)
+        |> ok()
+        |> OCEx.translate(place)
+        |> ok()
+
+      {joined, whole} = bars()
+
+      # OCCT's boolean refuses a few of these, which leaves nothing to clean.
+      with {:ok, with_joint} <- apply(OCEx, operation, [joined, tool]),
+           {:ok, without} <- apply(OCEx, operation, [whole, tool]) do
+        clean = ok(OCEx.clean(with_joint))
+        [volume, expected] = for body <- [with_joint, without], do: ok(OCEx.volume(body))
+        assert_near(ok(OCEx.volume(clean)), volume)
+
+        # It can also lose a tool whose seam points at the joint. Then the bodies differ. And
+        # it can leave a round face in two pieces if its seam runs along the cut.
+        if abs(volume - expected) <= 1.0e-6 * expected do
+          assert length(ok(OCEx.faces(clean))) >= length(ok(OCEx.faces(ok(OCEx.clean(without)))))
+        end
+      end
+    end
+  end
 end

@@ -164,7 +164,8 @@ it shows which corrections are still needed.
 
 ## Merged faces
 
-`occt-7.9.3-merging.patch` corrects two places that gave wrong bodies after `OCEx.clean/1`.
+`occt-7.9.3-merging.patch` corrects places that gave wrong or invalid bodies after
+`OCEx.clean/1`.
 
 - `ShapeUpgrade_UnifySameDomain.cxx`: to merge two faces on one cone, OCCT shifts the
   curves of one to the parameters of the other. It shifted them by the distance along the
@@ -176,6 +177,31 @@ it shows which corrections are still needed.
   pieces don't line up. The classifier that booleans use then missed the part of the face
   below a point's own angle, dropped the intersection there, and returned an empty result.
   Start from the lowest turn, as `BRepTopAdaptor_FClass2d` does.
+- `ShapeUpgrade_UnifySameDomain.cxx` also joins edges, and the joined edge needs a curve in
+  the parameters of each face. On a closed surface, such as a torus or a stretched sphere,
+  that curve can be a whole turn away from the edges it replaces, and the face then covers
+  the wrong side. These led to that.
+  - Joined splines lost their curves, because the loop over them started at index 0 and
+    ended there. Other edges were projected again. Neither knew the side. The projected
+    curve is now moved to where the old edges are and compared with the edge along its
+    whole length. The edges stay apart if it doesn't fit.
+  - An edge on the seam has a curve on both sides. The second one was dropped if another
+    face used the edge too.
+  - The curves of a closed chain could be joined in the wrong order. They are now compared
+    with the edge.
+  - Two joined pole edges got their direction from the face and not from the edges they
+    replace. The repair that runs afterwards usually hid it. That repair also broke good
+    faces, mostly tori, by moving curves by a turn, so it no longer moves curves or makes
+    new pole edges.
+  - If two faces turn out not to merge after all, OCCT left the two curves of a seam edge
+    swapped. The same repair hid that too. They are now put back.
+  - Two pieces of a cone on opposite sides of its tip are half a turn apart. The merge
+    now adds that.
+- `ShapeUpgrade_UnifySameDomain.cxx` crashed or never returned on some faces.
+  - It read the curve of a pole edge on a face that has none, which ended the VM. Sectors
+    of a sphere that share a pole were enough.
+  - If edges inside of a face form a ring, it added the same edges to a wire until memory
+    ran out. Each edge is now used once.
 
 When upgrading OCCT, drop this patch and run `test/clean_property_test.exs` with
 `OCEX_PROPERTY_RUNS=1500`.

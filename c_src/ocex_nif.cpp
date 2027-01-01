@@ -68,6 +68,7 @@
 #include <STEPControl_Writer.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_Failure.hxx>
+#include <Standard_OutOfMemory.hxx>
 #include <Standard_Version.hxx>
 #include <StlAPI_Writer.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
@@ -603,6 +604,37 @@ gp_Pnt volume_centroid(const TopoDS_Shape &body) {
   return total.center(anchor);
 }
 
+double loosest_edge(const TopoDS_Shape &value) {
+  double tolerance = Precision::Confusion();
+  for (TopExp_Explorer it(value, TopAbs_EDGE); it.More(); it.Next())
+    tolerance = std::max(tolerance, BRep_Tool::Tolerance(TopoDS::Edge(it.Current())));
+  return tolerance;
+}
+// Merges faces and edges with the same geometry. Returns a null shape if OCCT raises or
+// breaks the shape.
+TopoDS_Shape unify(const TopoDS_Shape &body, bool join_splines) {
+  try {
+    const auto source = copy(body);
+    ShapeUpgrade_UnifySameDomain builder(source, true, true, join_splines);
+    builder.AllowInternalEdges(false);
+    builder.Build();
+    const auto &result = builder.Shape();
+    // OCCT may edit curves of its input even when it finds nothing to merge.
+    // Drop that input for a new copy of the original, which has passed its check.
+    if (result.IsEqual(source))
+      return copy(body, false);
+    // Without its patch OCCT can misplace an edge and raise its tolerance to cover that.
+    // The shape then passes the check, so don't offer it as the better attempt.
+    if (!result.IsNull() && valid(result) &&
+        (join_splines || loosest_edge(result) <= 2 * loosest_edge(body)))
+      return result;
+  } catch (const Standard_OutOfMemory &) {
+    throw;
+  } catch (const Standard_Failure &) {
+  }
+  return {};
+}
+
 void drawing_source(const TopoDS_Shape &value) {
   if (value.ShapeType() == TopAbs_COMPOUND || value.ShapeType() == TopAbs_COMPSOLID) {
     for (TopoDS_Iterator it(value); it.More(); it.Next())
@@ -1091,14 +1123,12 @@ Term execute(ErlNifEnv *env, const std::string &op, const std::vector<Term> &a) 
   if (op == "clean") {
     arity(1);
     const auto &body = shape(env, a[0]).value;
-    const auto source = copy(body);
-    ShapeUpgrade_UnifySameDomain builder(source, true, true, true);
-    builder.AllowInternalEdges(false);
-    builder.Build();
-    // OCCT may edit curves of its input even when it finds nothing to merge.
-    // Drop that input for a new copy of the original, which has passed its check.
-    return builder.Shape().IsEqual(source) ? store(env, copy(body, false))
-                                           : resource(env, builder.Shape());
+    // Joining splines can break a shape that is fine without it.
+    auto result = unify(body, true);
+    if (result.IsNull())
+      result = unify(body, false);
+    require(!result.IsNull(), "clean_failed");
+    return store(env, result);
   }
   if (op == "edge_sample") {
     arity(2);
@@ -1716,6 +1746,8 @@ Term call(ErlNifEnv *env, int argc, const Term argv[]) {
     return enif_make_tuple2(env, atom(env, "ok"), value);
   } catch (const Error &error) {
     return enif_make_tuple2(env, atom(env, "error"), atom(env, error.reason));
+  } catch (const Standard_OutOfMemory &) {
+    return enif_make_tuple2(env, atom(env, "error"), atom(env, "out_of_memory"));
   } catch (const Standard_Failure &) {
     return enif_make_tuple2(env, atom(env, "error"), atom(env, "kernel_error"));
   } catch (const std::bad_alloc &) {
