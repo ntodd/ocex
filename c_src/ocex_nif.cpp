@@ -1,3 +1,4 @@
+#include <Adaptor3d_Curve.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -72,6 +73,7 @@
 #include <Standard_Version.hxx>
 #include <StlAPI_Writer.hxx>
 #include <TColgp_HArray1OfPnt.hxx>
+#include <TColStd_Array1OfReal.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_DataMapOfShapeShape.hxx>
@@ -97,6 +99,7 @@
 #include <new>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 #include <exception>
 #include <ft2build.h>
@@ -297,6 +300,7 @@ const char *type_name(TopAbs_ShapeEnum type) {
   }
 }
 #include "mass_properties.hpp"
+#include "spline_properties.hpp"
 
 // First moments are taken about an origin near the shape, to keep their digits.
 struct Moments {
@@ -321,6 +325,22 @@ gp_XYZ first_point(const TopoDS_Shape &value) {
   TopExp_Explorer it(value, TopAbs_VERTEX);
   return it.More() ? BRep_Tool::Pnt(TopoDS::Vertex(it.Current())).XYZ() : gp_XYZ(0, 0, 0);
 }
+// Integrates a face directly, on any surface. OCCT's integrators cost far more, stall
+// on moments that cancel, and can be off by a few percent for the area of a spline face.
+// Returns false when the face needs them anyway.
+bool integrate(const TopoDS_Face &face, const gp_XYZ &origin, int from, int amount,
+               mass::Sums &sums) {
+  if (mass::Face(face, origin).integrate(sums))
+    return true;
+  try {
+    sums = {};
+    return mass::SplineFace(face, origin, from, amount).integrate(sums);
+  } catch (const Standard_OutOfMemory &) {
+    throw;
+  } catch (const Standard_Failure &) {
+    return false;
+  }
+}
 double edge_length(const TopoDS_Shape &value) {
   double total = 0;
   TopTools_MapOfShape seen;
@@ -330,13 +350,16 @@ double edge_length(const TopoDS_Shape &value) {
       continue;
     double first, last;
     TopLoc_Location location;
-    if (!BRep_Tool::Curve(edge, location, first, last).IsNull() && mass::unit_scale(location)) {
+    if (!BRep_Tool::Curve(edge, location, first, last).IsNull()) {
       BRepAdaptor_Curve curve(edge);
       const double range = curve.LastParameter() - curve.FirstParameter();
-      if (curve.GetType() == GeomAbs_Line || curve.GetType() == GeomAbs_Circle) {
+      if (mass::unit_scale(location) &&
+          (curve.GetType() == GeomAbs_Line || curve.GetType() == GeomAbs_Circle)) {
         total += curve.GetType() == GeomAbs_Line ? range : range * curve.Circle().Radius();
         continue;
       }
+      if (mass::arc_length(curve, total))
+        continue;
     }
     GProp_GProps part;
     BRepGProp::LinearProperties(edge, part, true, false);
@@ -353,8 +376,7 @@ Moments area_moments(const TopoDS_Shape &value, const gp_XYZ &origin) {
       continue;
     TopLoc_Location location;
     mass::Sums sums;
-    if (!BRep_Tool::Surface(face, location).IsNull() &&
-        mass::Face(face, origin).integrate(sums)) {
+    if (!BRep_Tool::Surface(face, location).IsNull() && integrate(face, origin, 0, 4, sums)) {
       total.add(sums, 0, 1);
       continue;
     }
@@ -521,7 +543,7 @@ bool add_shell(const TopoDS_Shell &shell, const gp_XYZ &origin, bool centroid, M
     TopLoc_Location location;
     require(!BRep_Tool::Surface(face, location).IsNull(), "operation_failed");
     mass::Sums sums;
-    if (mass::Face(face, origin).integrate(sums)) {
+    if (integrate(face, origin, 4, centroid ? 4 : 1, sums)) {
       sum.add(sums, 4, face.Orientation() == TopAbs_FORWARD ? 1 : -1);
       continue;
     }

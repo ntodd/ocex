@@ -3,8 +3,8 @@
 // The integral of f over a trimmed domain equals the boundary integral of
 // F dv, where F(u, v) is the integral of f from a fixed u. On planes, cylinders,
 // cones, spheres and tori, f is a low polynomial or trigonometric polynomial, so
-// a fixed Gauss rule integrates it to rounding. Other surfaces use OCCT's
-// adaptive integrators, which cost far more and stall on moments that cancel.
+// a fixed Gauss rule integrates it to rounding. spline_properties.hpp has the
+// adaptive one for other surfaces.
 namespace mass {
 // Area, its first moments, volume of the cone to the origin, its first moments.
 constexpr int COUNT = 8;
@@ -102,7 +102,7 @@ public:
     hand = axes.Direct() ? 1 : -1;
   }
 
-  // Returns false when the face needs OCCT's integrator.
+  // Returns false when the face needs an adaptive integrator.
   bool integrate(Sums &total) {
     if (!supported)
       return false;

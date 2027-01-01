@@ -129,23 +129,76 @@ defmodule OCEx.MassPropertiesTest do
     assert_close(area(beveled), 36 * @pi + 96 * @pi + slope + 16 * @pi)
   end
 
-  test "spline surfaces still use the adaptive integrator" do
-    # The region under y = 4 h t (1 - t) has area 2/3 of its bounding box.
+  # The region under y = 4 h t (1 - t), 6 wide and 4 high. Its area is 2/3 of the
+  # bounding box, and it is as steep as 8/3 at both ends.
+  defp arch do
     curve = ok(OCEx.bezier([{0, 0, 0}, {3, 8, 0}, {6, 0, 0}]))
     base = ok(OCEx.edge({6, 0, 0}, {0, 0, 0}))
-    profile = ok(OCEx.face(ok(OCEx.wire([curve, base]))))
-    assert_close(area(profile), 16)
+    ok(OCEx.face(ok(OCEx.wire([curve, base]))))
+  end
 
-    body = ok(OCEx.extrude(profile, {0, 0, 5}))
-    assert_valid(body)
-    assert_close(volume(body), 80, 1.0e-7)
-    close_point(center(body), {3, 1.6, 2.5})
+  defp arch_length, do: 3 * (:math.sqrt(1 + 64 / 9) + :math.asinh(8 / 3) * 3 / 8)
 
-    # Arc length of y = 4 h t (1 - t) for a 6 by 4 arch.
-    s = 4 * 4 / 6
-    arc = 6 / 2 * (:math.sqrt(1 + s * s) + :math.asinh(s) / s)
-    # OCCT's default quadrature for an extruded spline is good to three digits.
-    assert_close(area(body), 32 + 5 * (6 + arc), 1.0e-3)
+  defp wall(solid),
+    do: Enum.max_by(ok(OCEx.faces(solid)), &elem(ok(OCEx.face_info(&1)).center, 1))
+
+  test "an extruded spline matches its closed form" do
+    assert_close(area(arch()), 16)
+    lengths = for edge <- ok(OCEx.edges(arch())), do: ok(OCEx.edge_info(edge)).length
+    assert_close(Enum.max(lengths), arch_length())
+
+    body = ok(OCEx.extrude(arch(), {0, 0, 5}))
+    assert_mass(body, 80, 32 + 5 * (6 + arch_length()), {3, 1.6, 2.5})
+  end
+
+  test "a revolved spline follows Pappus" do
+    # The middle of the arch and of its outline are 8 from the axis.
+    ring = ok(OCEx.revolve(move(arch(), {5, 0, 0}), {0, 0, 0}, {0, 1, 0}, 360))
+    assert_mass(ring, 16 * @pi * 16, 16 * @pi * (arch_length() + 6), {0, 1.6, 0})
+  end
+
+  test "an offset spline is longer by the angle it turns" do
+    body = ok(OCEx.extrude(arch(), {0, 0, 5}))
+    turn = 2 * :math.atan(8 / 3)
+
+    for distance <- [0.5, -0.5] do
+      moved = ok(OCEx.offset(wall(body), distance))
+      assert_close(area(moved), 5 * (arch_length() + distance * turn))
+    end
+  end
+
+  test "a ruled twist matches its closed form" do
+    corners = [{-5, -5, 0}, {5, -5, 0}, {5, 5, 0}, {-5, 5, 0}]
+    sides = for {a, b} <- Enum.zip(corners, tl(corners) ++ [hd(corners)]), do: ok(OCEx.edge(a, b))
+    square = ok(OCEx.wire(sides))
+
+    for degrees <- [10, 25, 40] do
+      top = square |> tilt({0, 0, 1}, degrees) |> move({0, 0, 12})
+      twist = ok(OCEx.loft([square, top]))
+      # The section at s is the square, scaled by |(1 - s) + s e^(i a)|.
+      shrink = (1 - :math.cos(degrees * @pi / 180)) / 3
+      assert_close(volume(twist), 1200 * (1 - shrink))
+      close_point(center(twist), {0, 0, 6}, 1.0e-9)
+    end
+  end
+
+  test "a hole through a spline wall is taken off" do
+    drill = ok(OCEx.cylinder(1, 10)) |> tilt({1, 0, 0}, -90) |> move({3, -1, 2.5})
+    drilled = ok(OCEx.cut(ok(OCEx.extrude(arch(), {0, 0, 5})), drill))
+    # The edge of the hole is an approximation.
+    assert_close(volume(drilled), 80 - 4 * @pi * 35 / 36, 1.0e-6)
+  end
+
+  test "a loft between splines is measured in no time" do
+    points = [{8, 0, 0}, {3, 6, 0}, {-5, 5, 0}, {-7, -2, 0}, {1, -7, 0}]
+    spline = ok(OCEx.spline(points))
+    wire = ok(OCEx.wire([spline, ok(OCEx.edge(List.last(points), hd(points)))]))
+    top = wire |> tilt({0, 0, 1}, 30) |> move({0, 0, 10})
+    body = ok(OCEx.loft([wire, top]))
+
+    # Each of these took 6 seconds.
+    {time, _} = :timer.tc(fn -> {volume(body), center(body), area(body)} end)
+    assert time < 1_000_000
   end
 
   test "each stored face has the area its boundary encloses" do
@@ -235,6 +288,23 @@ defmodule OCEx.MassPropertiesTest do
       assert_in_delta x, 0.00005, 1.0e-15
       close_point({0, y, z}, {0, 1, 1.5}, 1.0e-12)
     end
+  end
+
+  test "area counts every span of a surface that has kinks" do
+    fixture = fn name ->
+      ok(OCEx.from_brep(File.read!(Path.join([__DIR__, "fixtures", name <> ".brep"]))))
+    end
+
+    # The outline dips over the kink for a moment, and the surface is steep beyond it.
+    assert_in_delta area(fixture.("kinked-surface")), 0.954386413, 1.0e-9
+    # Half of this 2 x 1 rectangle belongs to a span of a millionth, at a parameter of 524288.
+    assert_close(area(fixture.("short-span")), 2)
+  end
+
+  test "length follows a curve that folds back for a moment" do
+    points = [{0, 0, 0}, {200.9, 0.0001, 0}, {-48.2, 0.0002, 0}, {252.7, 0.0003, 0}]
+    # It goes back by 0.256 along X, and Y hardly matters.
+    assert_in_delta ok(OCEx.length(ok(OCEx.bezier(points)))), 252.7 + 2 * 0.256, 1.0e-6
   end
 
   test "a face without area still has info" do

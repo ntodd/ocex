@@ -168,6 +168,15 @@ defmodule OCEx.OperationsBenchmark do
     ok(OCEx.wire(for {a, b} <- pairs, do: ok(OCEx.edge(a, b))))
   end
 
+  # Two spline outlines, one turned against the other.
+  defp loft do
+    points = [{8, 0, 0}, {3, 6, 0}, {-5, 5, 0}, {-7, -2, 0}, {1, -7, 0}]
+    chord = ok(OCEx.edge(List.last(points), hd(points)))
+    outline = ok(OCEx.wire([ok(OCEx.spline(points)), chord]))
+    top = ok(OCEx.rotate(outline, {0, 0, 0}, {0, 0, 1}, 30)) |> at({0, 0, 10})
+    ok(OCEx.loft([outline, top]))
+  end
+
   defp cases do
     box = ok(OCEx.box(40, 30, 10))
     sphere = ok(OCEx.sphere(20))
@@ -244,7 +253,14 @@ defmodule OCEx.OperationsBenchmark do
           ],
           do: {"#{label}/#{name}", setup, operation}
 
+    loft = loft()
+
+    spline_faces =
+      for name <- [:volume, :area, :center_of_mass, :length],
+          do: {"#{name}/loft", fresh.(loft), &apply(OCEx, name, [&1])}
+
     per_part ++
+      spline_faces ++
       [
         {"box", fixed.(nil), fn _ -> OCEx.box(40, 30, 10) end},
         {"cylinder", fixed.(nil), fn _ -> OCEx.cylinder(5, 10) end},

@@ -21,3 +21,11 @@ a bilinear B-spline surface with knots at 0 and 1, and its outline runs to -0.5
 and 1.5, past the knots. OCCT extrapolates the spline there, so the solid is
 valid, but its poles don't enclose it. The test measures distances from a grid of
 points. A classifier that skips faces by their poles has to leave these faces in.
+
+## Kinked surfaces
+
+Both are single B-spline faces of degree one, written by a small OCCT program, to test
+areas. `kinked-surface.brep` is flat up to V=1023/1024 and rises by 1 after that. Its upper
+outline is the parabola V=1-(U-7/16)^2, which crosses the kink twice close together. The
+area was summed over 4 million strips. `short-span.brep` is a 2 x 1 rectangle with U knots
+at 524288, 524288+2^-20 and 524289, and the short span covers half of it.
