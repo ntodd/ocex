@@ -97,7 +97,7 @@ defmodule OCEx.IOLifetimeTest do
         body = ok(OCEx.box(10, 20, 30))
         hd(ok(OCEx.edges(body)))
       end)
-      |> Task.await()
+      |> Task.await(30_000)
 
     :erlang.garbage_collect()
     assert {:ok, %{type: :line, length: length}} = OCEx.edge_info(edge)

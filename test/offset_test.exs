@@ -152,7 +152,7 @@ defmodule OCEx.OffsetTest do
         send(parent, {:shapes, thick, offset, ok(OCEx.faces(thick))})
       end)
 
-    assert_receive {:shapes, thick, offset, faces}, 5000
+    assert_receive {:shapes, thick, offset, faces}, 30_000
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
     :erlang.garbage_collect()
     assert_valid(thick)

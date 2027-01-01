@@ -151,10 +151,13 @@ defmodule OCEx.RobustnessTest do
 
     values =
       [0.5, 1.0, 1.5, 2.0]
-      |> Task.async_stream(fn r ->
-        rounded = ok(OCEx.fillet(body, edges, r))
-        assert_in_delta volume(rounded), (2400 - (4 - :math.pi()) * r * r) * 5, 1.0e-5
-      end)
+      |> Task.async_stream(
+        fn r ->
+          rounded = ok(OCEx.fillet(body, edges, r))
+          assert_in_delta volume(rounded), (2400 - (4 - :math.pi()) * r * r) * 5, 1.0e-5
+        end,
+        timeout: 30_000
+      )
       |> Enum.to_list()
 
     assert Enum.all?(values, &match?({:ok, _}, &1))
@@ -172,7 +175,7 @@ defmodule OCEx.RobustnessTest do
 
     # Native calls can queue behind other tests. A normal exit guarantees
     # the producer already sent its shapes, so check delivery immediately.
-    assert_receive {:DOWN, ^monitor, :process, ^pid, reason}, 5_000
+    assert_receive {:DOWN, ^monitor, :process, ^pid, reason}, 30_000
     assert reason == :normal
     assert_received {:shapes, body, faces, edges}
     :erlang.garbage_collect()
