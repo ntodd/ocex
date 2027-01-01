@@ -1,0 +1,76 @@
+--- a/src/IntTools/IntTools_FClass2d.cxx
++++ b/src/IntTools/IntTools_FClass2d.cxx
+@@ -644,11 +644,16 @@
+     if (IsUPer)
+     {
+       GeomInt::AdjustPeriodic(uu, Umin, Umax, uperiod, uu, du);
++      // A face can cover more than one turn. Start from the lowest one.
++      while (uu - uperiod >= Umin)
++        uu -= uperiod;
+     } // if (IsUPer) {
+     //
+     if (IsVPer)
+     {
+       GeomInt::AdjustPeriodic(vv, Vmin, Vmax, vperiod, vv, dv);
++      while (vv - vperiod >= Vmin)
++        vv -= vperiod;
+     } // if (IsVPer) {
+   }
+   //
+@@ -804,11 +809,16 @@
+     if (IsUPer)
+     {
+       GeomInt::AdjustPeriodic(uu, Umin, Umax, uperiod, uu, du);
++      // A face can cover more than one turn. Start from the lowest one.
++      while (uu - uperiod >= Umin)
++        uu -= uperiod;
+     } // if (IsUPer) {
+     //
+     if (IsVPer)
+     {
+       GeomInt::AdjustPeriodic(vv, Vmin, Vmax, vperiod, vv, dv);
++      while (vv - vperiod >= Vmin)
++        vv -= vperiod;
+     } // if (IsVPer) {
+   }
+   //
+--- a/src/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
++++ b/src/ShapeUpgrade/ShapeUpgrade_UnifySameDomain.cxx
+@@ -30,6 +30,7 @@
+ #include <Geom_BSplineSurface.hxx>
+ #include <Geom_Circle.hxx>
+ #include <Geom_Ellipse.hxx>
++#include <Geom_ConicalSurface.hxx>
+ #include <Geom_CylindricalSurface.hxx>
+ #include <Geom_ElementarySurface.hxx>
+ #include <Geom_Line.hxx>
+@@ -1032,6 +1033,11 @@
+     if (Abs(aParam) > Precision::PConfusion())
+       aTranslation = -aParam;
+ 
++    // The V parameter of a cone runs along its side and not along its axis.
++    Handle(Geom_ConicalSurface) aRefCone = Handle(Geom_ConicalSurface)::DownCast(RefSurf);
++    if (!aRefCone.IsNull())
++      aTranslation /= Cos(aRefCone->SemiAngle());
++
+     gp_Dir VdirSurfFace = AxisOfSurfFace.Direction();
+     gp_Dir VdirRefSurf  = AxisOfRefSurf.Direction();
+     gp_Dir XdirSurfFace = AxisOfSurfFace.XDirection();
+@@ -1046,15 +1052,8 @@
+     if (ScalProd < 0.)
+       Y_Reverse = Standard_True;
+ 
+-    if (!X_Reverse && !Y_Reverse)
+-    {
+-      gp_Dir DirRef = VdirRefSurf;
+-      if (!AxisOfRefSurf.Direct())
+-        DirRef.Reverse();
+-      anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, DirRef);
+-    }
+-    else
+-      anAngle = XdirRefSurf.Angle(XdirSurfFace);
++    // The rotation has a direction whether or not the axes are opposed.
++    anAngle = XdirRefSurf.AngleWithRef(XdirSurfFace, CrossProd1);
+ 
+     ToRotate = (Abs(anAngle) > Precision::PConfusion());
+ 

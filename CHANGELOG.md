@@ -38,6 +38,11 @@ only 6 to 12%.
   `join: :intersection`, with fillets and chamfers that are large for the body, and when
   reading a solid with several outer shells. The installer patches OCCT for this, so run
   it again.
+- `clean/1` merges cones correctly. When two stacked pieces of a cone became one face, an
+  edge of it ended up in the wrong place. The call returned `:invalid_shape`, or a body
+  whose later cuts could remove nothing or the wrong part. The same happened to some
+  cylinders and cones with opposed axes. Run the installer again for this too.
+- Cuts through a merged cone whose seams don't line up no longer come back empty.
 - Offsets and shells of bodies with coinciding edges no longer take cubic time.
 - Shutting down the VM during a native call no longer crashes it (OTP 26 and later).
 - Measurements include the small gap when an edge stops short of its vertex, so they no

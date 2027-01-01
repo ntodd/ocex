@@ -21,7 +21,7 @@ fi
 mkdir "$work/source"
 tar -xzf "$work/occt.tar.gz" -C "$work/source" --strip-components=1
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-for name in alignment threads performance crashes; do
+for name in alignment threads performance crashes merging; do
   patch -d "$work/source" -p1 < "$script_dir/patches/occt-$version-$name.patch"
 done
 case $(uname -s) in
