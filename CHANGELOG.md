@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `swept_volume/2` works on round and conical holes and on round cavities wherever
+  their seam is. It returned `:sweep_failed` if the seam was on the swept side (#22).
+
 ## 0.6.0
 
 ### Upgrading

@@ -4,7 +4,9 @@ namespace sweep {
 using Shapes = std::vector<TopoDS_Shape>;
 
 void add_prism(const TopoDS_Face &patch, const gp_Vec &travel, Shapes &tools) {
-  BRepPrimAPI_MakePrism prism(patch, travel, true);
+  // A reversed patch that contains its seam, as on the wall of a hole, makes an
+  // invalid prism. OrientClosedSolid sets the final orientation either way.
+  BRepPrimAPI_MakePrism prism(patch.Oriented(TopAbs_FORWARD), travel, true);
   require(prism.IsDone() && prism.Shape().ShapeType() == TopAbs_SOLID, "sweep_failed");
   auto solid = TopoDS::Solid(prism.Shape());
   require(BRepLib::OrientClosedSolid(solid) && valid(solid) &&
